@@ -1,0 +1,35 @@
+line,label,category,note
+1,normal,browse,home page visit
+2,normal,browse,static asset loaded by the page (has referer)
+3,normal,browse,query string with two params
+4,normal,browse,product page
+5,normal,browse,POST that creates something (201)
+6,normal,browse,404 on favicon is normal and must not look like scanning
+7,normal,good_bot,Googlebot: a bot but a benign one
+8,normal,browse,IPv6 client and HTTP/2
+9,normal,browse,search with + as space
+10,normal,healthcheck,private IP and size is - instead of a number
+11,attack,sqli,URL-encoded tautology; status 500 suggests the query broke
+12,attack,sqli,UNION-based data theft; 200 with big body is the worrying case
+13,attack,xss,encoded script tag
+14,attack,path_traversal,plain ../ sequence
+15,attack,path_traversal,double-encoded (%25 = %) to evade naive filters
+16,attack,command_injection,; chains a second shell command
+17,attack,log4shell,payload in the User-Agent not the URL
+18,attack,log4shell,encoded payload in the query string
+19,attack,ssrf,cloud metadata endpoint (steals AWS credentials)
+20,attack,crlf_injection,%0d%0a injects a new response header
+21,attack,open_redirect,// sends the user to another site
+22,attack,scanner,Nikto probe; scanner UA
+23,attack,scanner,Nikto probe
+24,attack,scanner,Nikto probe
+25,attack,scanner,Nikto probe
+26,attack,scanner,Nikto probe
+27,attack,brute_force,each line alone looks innocent; only the burst is suspicious
+28,attack,brute_force,same
+29,attack,brute_force,same
+30,attack,brute_force,same
+31,attack,brute_force,the final 200 means the attacker guessed the password
+32,malformed,tls_on_http,TLS handshake sent to the plain HTTP port; request line is binary
+33,normal,escaped_quote,nginx writes a quote inside a value as \x22
+34,malformed,garbage,not a log line; the parser must return None
