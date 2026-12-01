@@ -1,0 +1,212 @@
+"""
+Tests for Step 4: per-IP sliding-window features.
+
+Three layers, tested separately:
+  1. compute_window_features: pure maths on a list of events (no storage)
+  2. event stores: the SAME contract tests run against the in-memory store
+     and the Redis store, so we know they behave identically
+  3. the aggregator on the labelled sample log
+"""
+
+import itertools
+
+import fakeredis
+import pytest
+
+from app.core.features.aggregator import WindowAggregator
+from app.core.features.event_store import InMemoryEventStore, RedisEventStore
+from app.core.features.window import (
+    MAX_EVENTS_PER_IP,
+    NO_PREVIOUS_GAP_MS,
+    WINDOW_FEATURE_NAMES,
+    Event,
+    compute_window_features,
+)
+from app.core.ingestion.parsers import parse_line
+
+NOW = 1_000_000.0  # an arbitrary "current time" in seconds
+_ids = itertools.count()
+
+
+def ev(ts, status=200, method="GET", path="/", ua="Mozilla/5.0", size=100, rid=None):
+    return Event.create(ts=ts, status=status, method=method, size=size, path=path,
+                        user_agent=ua, request_id=rid or f"req{next(_ids)}")
+
+
+# ---- 1. the maths ----------------------------------------------------------
+
+def test_single_request():
+    w = compute_window_features([ev(NOW)], NOW)
+    assert (w.req_count_1m, w.req_count_5m, w.req_count_10m) == (1, 1, 1)
+    assert w.error_rate_5m == 0.0
+    assert w.unique_paths_5m == 1
+    assert w.top_path_share_5m == 1.0
+    assert w.method_entropy_5m == 0.0
+    # No earlier request: the gap is "at least the whole window", NOT 0 ms.
+    # 0 ms would tell the model "machine-speed bot", the opposite of the truth.
+    assert w.inter_request_mean_ms == NO_PREVIOUS_GAP_MS
+    assert w.inter_request_std_ms == 0.0
+
+
+def test_window_boundaries():
+    events = [ev(NOW - 400), ev(NOW - 90), ev(NOW - 60), ev(NOW - 30), ev(NOW)]
+    w = compute_window_features(events, NOW)
+    # windows are (now - size, now]: an event exactly 60 s old is OUT of 1m
+    assert w.req_count_1m == 2
+    assert w.req_count_5m == 4
+    assert w.req_count_10m == 5
+
+
+def test_events_in_the_future_are_ignored():
+    # Can happen when replaying logs out of order.
+    w = compute_window_features([ev(NOW), ev(NOW + 5)], NOW)
+    assert w.req_count_1m == 1
+
+
+def test_status_based_features():
+    events = [ev(NOW - 4, 200), ev(NOW - 3, 401), ev(NOW - 2, 403),
+              ev(NOW - 1, 404), ev(NOW, 500)]
+    w = compute_window_features(events, NOW)
+    assert w.error_rate_5m == pytest.approx(4 / 5)
+    assert w.auth_failure_count_5m == 2   # 401 + 403
+    assert w.not_found_count_5m == 1
+
+
+def test_path_features():
+    events = [ev(NOW - i, path="/login") for i in range(4)] + [ev(NOW - 5, path="/home")]
+    w = compute_window_features(events, NOW)
+    assert w.unique_paths_5m == 2
+    assert w.top_path_share_5m == pytest.approx(4 / 5)
+
+
+def test_client_features():
+    events = [ev(NOW - 1, method="GET", ua="a", size=100),
+              ev(NOW, method="POST", ua="b", size=300)]
+    w = compute_window_features(events, NOW)
+    assert w.method_entropy_5m == pytest.approx(1.0)  # 50/50 GET/POST = 1 bit
+    assert w.unique_uas_10m == 2
+    assert w.avg_response_size_5m == pytest.approx(200)
+
+
+@pytest.mark.parametrize(
+    "offsets, mean_ms, std_ms",
+    [
+        ([3, 2, 1, 0], 1000, 0),      # a metronome: perfectly regular = bot-like
+        ([3, 2, 0], 1500, 500),       # gaps of 1 s and 2 s
+        ([1, 0], 1000, 0),            # one gap: std needs at least two gaps
+    ],
+)
+def test_inter_request_timing(offsets, mean_ms, std_ms):
+    w = compute_window_features([ev(NOW - o) for o in offsets], NOW)
+    assert w.inter_request_mean_ms == pytest.approx(mean_ms)
+    assert w.inter_request_std_ms == pytest.approx(std_ms)
+
+
+def test_feature_names():
+    assert len(WINDOW_FEATURE_NAMES) == len(set(WINDOW_FEATURE_NAMES)) == 13
+
+
+def test_event_hides_raw_path_and_user_agent():
+    e = ev(NOW, path="/secret/admin", ua="MyBrowser")
+    encoded = e.encode()
+    assert "/secret/admin" not in encoded and "MyBrowser" not in encoded
+    assert Event.decode(encoded, NOW) == e
+
+
+# ---- 2. the stores: one contract, two implementations -----------------------
+
+@pytest.fixture(params=["memory", "redis"])
+def make_store(request):
+    def factory(max_events=MAX_EVENTS_PER_IP):
+        if request.param == "memory":
+            return InMemoryEventStore(max_events=max_events)
+        client = fakeredis.FakeAsyncRedis(server=fakeredis.FakeServer(),
+                                          decode_responses=True)
+        return RedisEventStore(client, max_events=max_events)
+    return factory
+
+
+async def test_store_returns_history_including_new_event(make_store):
+    store = make_store()
+    await store.record_and_fetch("1.1.1.1", ev(NOW - 10))
+    events = await store.record_and_fetch("1.1.1.1", ev(NOW))
+    assert sorted(e.ts for e in events) == [NOW - 10, NOW]
+
+
+async def test_store_keeps_ips_separate(make_store):
+    store = make_store()
+    await store.record_and_fetch("1.1.1.1", ev(NOW - 1))
+    events = await store.record_and_fetch("2.2.2.2", ev(NOW))
+    assert len(events) == 1
+
+
+async def test_store_drops_events_older_than_ten_minutes(make_store):
+    store = make_store()
+    await store.record_and_fetch("1.1.1.1", ev(NOW - 601))
+    events = await store.record_and_fetch("1.1.1.1", ev(NOW))
+    assert [e.ts for e in events] == [NOW]
+
+
+async def test_store_caps_events_per_ip(make_store):
+    # An attacker flooding us must not make one IP's history grow forever.
+    store = make_store(max_events=3)
+    for i in range(5):
+        events = await store.record_and_fetch("1.1.1.1", ev(NOW - 5 + i))
+    assert sorted(e.ts for e in events) == [NOW - 3, NOW - 2, NOW - 1]
+
+
+async def test_store_keeps_simultaneous_requests(make_store):
+    # Same second, same path: still two requests. (In Redis a sorted set
+    # keeps one copy per MEMBER, so members must be unique per request.)
+    store = make_store()
+    await store.record_and_fetch("1.1.1.1", ev(NOW, rid="a"))
+    events = await store.record_and_fetch("1.1.1.1", ev(NOW, rid="b"))
+    assert len(events) == 2
+
+
+async def test_store_round_trips_events(make_store):
+    store = make_store()
+    original = ev(NOW, status=404, method="POST", path="/x", ua="y", size=7)
+    assert await store.record_and_fetch("1.1.1.1", original) == [original]
+
+
+async def test_redis_keys_expire():
+    # Idle IPs must disappear by themselves, or memory grows with every
+    # IP that ever visited.
+    client = fakeredis.FakeAsyncRedis(server=fakeredis.FakeServer(), decode_responses=True)
+    store = RedisEventStore(client)
+    await store.record_and_fetch("1.1.1.1", ev(NOW))
+    assert 0 < await client.ttl(store.key_for("1.1.1.1")) <= 900
+
+
+# ---- 3. the aggregator on the labelled sample --------------------------------
+
+async def window_features_for_sample(labelled_lines):
+    aggregator = WindowAggregator(InMemoryEventStore())
+    out = {}
+    for l in labelled_lines:
+        entry = parse_line(l.text)
+        if entry is not None:
+            out[l.line_no] = await aggregator.observe(entry)
+    return out
+
+
+async def test_brute_force_burst_is_visible(labelled_lines):
+    w = (await window_features_for_sample(labelled_lines))[31]  # the final login
+    assert w.req_count_1m == 5
+    assert w.auth_failure_count_5m == 4          # four 401s before it
+    assert w.top_path_share_5m == 1.0             # every request hit /login
+    assert w.inter_request_mean_ms == pytest.approx(500)  # 2 s / 4 gaps
+
+
+async def test_scanner_burst_is_visible(labelled_lines):
+    w = (await window_features_for_sample(labelled_lines))[26]  # last Nikto line
+    assert w.req_count_1m == 5
+    assert w.not_found_count_5m == 5
+    assert w.unique_paths_5m == 5
+
+
+async def test_first_request_from_an_ip_has_no_gap(labelled_lines):
+    w = (await window_features_for_sample(labelled_lines))[1]
+    assert w.req_count_10m == 1
+    assert w.inter_request_mean_ms == NO_PREVIOUS_GAP_MS

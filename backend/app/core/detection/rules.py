@@ -1,16 +1,18 @@
 """
 Rule engine: signature-based detection that works from day 0.
 
-Each rule = (name, regex, score, which fields to search). The engine runs
-every rule over a request and combines the matches into one score:
+Two kinds of rule:
+  * PatternRule: (name, regex, score, fields to search) on ONE request.
+  * BehaviourRule: (name, score, condition) on the request PLUS its IP's
+    recent history (WindowFeatures). Catches brute force, floods, probing.
+
+All matches combine into one score:
 
     score = highest matched score + 0.05 for every additional rule (max 1.0)
-
-Behaviour-based rules (request rate, error rate) need per-IP history,
-which arrives in Step 4.
 """
 
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
 
 from app.core.detection.severity import Severity, classify_severity
@@ -28,9 +30,17 @@ from app.core.features.patterns import (
     decode_uri,
 )
 from app.core.features.signatures import SCANNER_USER_AGENTS
+from app.core.features.window import WindowFeatures
 from app.core.ingestion.parsers import ParsedLogEntry
 
 BOOST_PER_EXTRA_RULE = 0.05
+
+# Behaviour thresholds. Starting points, not truths: tune them against your
+# own traffic's baseline (a login API used by a mobile app retries more).
+AUTH_FAILURES_FOR_BRUTE_FORCE = 3    # failed logins (401/403) in 5 minutes
+MIN_REQUESTS_FOR_ERROR_RATE = 5      # don't judge a ratio from 1-2 requests
+HIGH_ERROR_RATE = 0.5                # more than half of answers are errors
+MAX_REQUESTS_PER_MINUTE = 100
 
 
 @dataclass(frozen=True, slots=True)
@@ -39,6 +49,13 @@ class PatternRule:
     pattern: re.Pattern[str]
     score: float  # how dangerous a match is, 0..1
     fields: tuple[str, ...] = ("uri",)  # where to look
+
+
+@dataclass(frozen=True, slots=True)
+class BehaviourRule:
+    name: str
+    score: float
+    condition: Callable[[ParsedLogEntry, WindowFeatures], bool]
 
 
 @dataclass(frozen=True, slots=True)
@@ -75,12 +92,37 @@ DEFAULT_RULES: tuple[PatternRule, ...] = (
 )
 
 
+def _login_after_failures(e: ParsedLogEntry, w: WindowFeatures) -> bool:
+    # A successful POST right after repeated failures: the attacker may now
+    # be logged in. The most important brute-force alert.
+    return (w.auth_failure_count_5m >= AUTH_FAILURES_FOR_BRUTE_FORCE
+            and e.method == "POST" and 200 <= e.status_code < 400)
+
+
+DEFAULT_BEHAVIOUR_RULES: tuple[BehaviourRule, ...] = (
+    BehaviourRule("LOGIN_AFTER_FAILURES", 0.80, _login_after_failures),
+    BehaviourRule("BRUTE_FORCE", 0.60,
+                  lambda e, w: w.auth_failure_count_5m >= AUTH_FAILURES_FOR_BRUTE_FORCE),
+    BehaviourRule("HIGH_ERROR_RATE", 0.30,
+                  lambda e, w: (w.req_count_5m >= MIN_REQUESTS_FOR_ERROR_RATE
+                                and w.error_rate_5m > HIGH_ERROR_RATE)),
+    BehaviourRule("RATE_ANOMALY", 0.30,
+                  lambda e, w: w.req_count_1m > MAX_REQUESTS_PER_MINUTE),
+)
+
+
 class RuleEngine:
-    def __init__(self, rules: tuple[PatternRule, ...] = DEFAULT_RULES) -> None:
+    def __init__(self, rules: tuple[PatternRule, ...] = DEFAULT_RULES,
+                 behaviour_rules: tuple[BehaviourRule, ...] = DEFAULT_BEHAVIOUR_RULES) -> None:
         # Rules are injectable: tests or users can supply their own set.
         self._rules = rules
+        self._behaviour_rules = behaviour_rules
 
-    def score(self, entry: ParsedLogEntry) -> RuleResult:
+    def score(self, entry: ParsedLogEntry, behaviour: WindowFeatures | None = None) -> RuleResult:
+        """
+        Score one request. Pass `behaviour` (this IP's window features) to
+        also run the behaviour rules; without it, only signatures are checked.
+        """
         raw_uri = entry.path
         if entry.query_string:
             raw_uri += "?" + entry.query_string
@@ -99,6 +141,11 @@ class RuleEngine:
                 if rule.pattern.search(texts[field]):
                     matches.append(RuleMatch(rule.name, rule.score, field))
                     break  # count each rule once, even if several fields match
+
+        if behaviour is not None:
+            for brule in self._behaviour_rules:
+                if brule.condition(entry, behaviour):
+                    matches.append(RuleMatch(brule.name, brule.score, "behaviour"))
 
         if not matches:
             return RuleResult(score=0.0, severity=Severity.LOW)

@@ -246,3 +246,8 @@ def test_scanner_lines_are_flagged(sample_features):
     assert scanners and all(f.is_known_scanner for f in scanners)
     # and they probe hidden files / admin pages: .env shows up as an extension
     assert ".env" in {f.file_extension for f in scanners}
+
+
+def test_entropy_of_one_symbol_is_not_negative_zero():
+    # -0.0 == 0.0 is True, so the test must check the SIGN explicitly.
+    assert math.copysign(1.0, shannon_entropy("aaaa")) == 1.0

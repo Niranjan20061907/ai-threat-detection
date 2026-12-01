@@ -25,4 +25,7 @@ def shannon_entropy(symbols: Iterable[str]) -> float:
     total = sum(counts.values())
     if total == 0:
         return 0.0
-    return -sum((c / total) * math.log2(c / total) for c in counts.values())
+    entropy = -sum((c / total) * math.log2(c / total) for c in counts.values())
+    # One symbol gives -(1 * log2(1)) = -0.0 ("negative zero" in IEEE floats).
+    # It equals 0.0 in comparisons but prints as "-0.0", so normalise it.
+    return entropy if entropy > 0 else 0.0

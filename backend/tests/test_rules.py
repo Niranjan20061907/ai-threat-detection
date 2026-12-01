@@ -213,10 +213,9 @@ def test_sample_log(labelled_lines):
 
 
 def test_brute_force_is_invisible_to_per_request_rules(labelled_lines):
-    # A KNOWN GAP, written down on purpose. Each brute-force line on its own
-    # is a normal-looking POST /login. Only behaviour across many requests
-    # reveals it. Step 4 (per-IP windowed features) closes this gap; when it
-    # does, this test should move there and be flipped.
+    # Each brute-force line on its own is a normal-looking POST /login, so
+    # signature rules alone (no behaviour passed) can't see it. Behaviour
+    # rules close this gap: see tests/test_behaviour.py.
     engine = RuleEngine()
     for l in labelled_lines:
         if l.category == "brute_force":

@@ -27,7 +27,20 @@ def test_features_command_prints_every_feature(sample_log_path, capsys):
     assert main(["features", str(sample_log_path), "--line", "15"]) == 0
     out = capsys.readouterr().out
     assert "decode_depth" in out and "has_double_encoding" in out
-    assert out.count("\n  ") == 29  # one indented row per feature
+    assert out.count("\n  ") == 29 + 13  # one row per request + window feature
+    assert "auth_failure_count_5m" in out
+
+
+def test_features_command_replays_history(sample_log_path, capsys):
+    main(["features", str(sample_log_path), "--line", "31"])  # brute-force success
+    out = capsys.readouterr().out
+    assert "auth_failure_count_5m      4" in out
+
+
+def test_scan_catches_brute_force(sample_log_path, capsys):
+    main(["scan", str(sample_log_path)])
+    out = capsys.readouterr().out
+    assert "LOGIN_AFTER_FAILURES" in out
 
 
 def test_features_command_rejects_bad_lines(sample_log_path, capsys):

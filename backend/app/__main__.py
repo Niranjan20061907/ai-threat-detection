@@ -1,30 +1,45 @@
 """
 Command-line entry point:
-    python -m app scan <logfile> [--all]
+    python -m app scan <logfile> [--all] [--redis URL]
     python -m app features <logfile> [--line N]
 
 `python -m app` runs this file because it's the package's __main__ module.
+
+Per-IP history is kept in memory by default, so no setup is needed. Pass
+--redis redis://localhost:6379/0 to keep it in a real Redis server instead.
 """
 
 import argparse
+import asyncio
 import sys
 from collections import Counter
 from pathlib import Path
 
+import redis.asyncio as aioredis
+
 from app.core.detection.rules import RuleEngine
 from app.core.detection.severity import Severity
+from app.core.features.aggregator import WindowAggregator
+from app.core.features.event_store import EventStore, InMemoryEventStore, RedisEventStore
 from app.core.features.extractor import FEATURE_NAMES, extract_request_features
+from app.core.features.window import WINDOW_FEATURE_NAMES
 from app.core.ingestion.parsers import parse_line
 
 _MAX_REQUEST_WIDTH = 70
 
 
-def scan(path: Path, show_all: bool) -> int:
+def _print_value(name: str, value: object) -> None:
+    shown = f"{value:.3f}" if isinstance(value, float) else repr(value)
+    print(f"  {name:<26} {shown}")
+
+
+async def _scan(path: Path, show_all: bool, store: EventStore) -> int:
     engine = RuleEngine()
+    aggregator = WindowAggregator(store)
     total = malformed = 0
     flagged: Counter[Severity] = Counter()
 
-    print(f"{'LINE':>4}  {'SEV':<6} {'SCORE':>5}  {'RULES':<34} {'IP':<15} REQUEST")
+    print(f"{'LINE':>4}  {'SEV':<6} {'SCORE':>5}  {'RULES':<50} {'IP':<15} REQUEST")
     with path.open(encoding="utf-8", errors="replace") as f:
         for line_no, line in enumerate(f, start=1):
             total += 1
@@ -33,7 +48,8 @@ def scan(path: Path, show_all: bool) -> int:
                 malformed += 1
                 continue
 
-            result = engine.score(entry)
+            behaviour = await aggregator.observe(entry)
+            result = engine.score(entry, behaviour=behaviour)
             if result.matches:
                 flagged[result.severity] += 1
             elif not show_all:
@@ -46,7 +62,7 @@ def scan(path: Path, show_all: bool) -> int:
             if len(request) > _MAX_REQUEST_WIDTH:
                 request = request[:_MAX_REQUEST_WIDTH - 3] + "..."
             print(f"{line_no:>4}  {result.severity:<6} {result.score:>5.2f}  "
-                  f"{rules:<34} {entry.ip:<15} {request}")
+                  f"{rules:<50} {entry.ip:<15} {request}")
 
     print(f"\n{total} lines | {total - malformed} parsed | {malformed} malformed | "
           f"flagged: HIGH {flagged[Severity.HIGH]}, MEDIUM {flagged[Severity.MEDIUM]}, "
@@ -54,7 +70,21 @@ def scan(path: Path, show_all: bool) -> int:
     return 0
 
 
-def show_features(path: Path, line_no: int) -> int:
+async def _scan_with_store(path: Path, show_all: bool, redis_url: str | None) -> int:
+    if redis_url is None:
+        return await _scan(path, show_all, InMemoryEventStore())
+    client = aioredis.from_url(redis_url, decode_responses=True)
+    try:
+        return await _scan(path, show_all, RedisEventStore(client))
+    finally:
+        await client.aclose()
+
+
+def scan(path: Path, show_all: bool, redis_url: str | None = None) -> int:
+    return asyncio.run(_scan_with_store(path, show_all, redis_url))
+
+
+async def _show_features(path: Path, line_no: int) -> int:
     with path.open(encoding="utf-8", errors="replace") as f:
         lines = f.read().splitlines()
     if not 1 <= line_no <= len(lines):
@@ -62,18 +92,31 @@ def show_features(path: Path, line_no: int) -> int:
               file=sys.stderr)
         return 2
 
-    entry = parse_line(lines[line_no - 1])
-    if entry is None:
+    target = parse_line(lines[line_no - 1])
+    if target is None:
         print(f"line {line_no} is not a valid log line")
         return 1
 
-    features = extract_request_features(entry)
-    print(lines[line_no - 1], "\n")
+    # Window features depend on history, so replay every line up to this one.
+    aggregator = WindowAggregator(InMemoryEventStore())
+    for line in lines[:line_no]:
+        entry = parse_line(line)
+        if entry is not None:
+            behaviour = await aggregator.observe(entry)
+
+    print(lines[line_no - 1])
+    print("\nPer-request features:")
+    request_features = extract_request_features(target)
     for name in FEATURE_NAMES:
-        value = getattr(features, name)
-        shown = f"{value:.3f}" if isinstance(value, float) else repr(value)
-        print(f"  {name:<26} {shown}")
+        _print_value(name, getattr(request_features, name))
+    print(f"\nPer-IP window features ({target.ip}, replayed from line 1):")
+    for name in WINDOW_FEATURE_NAMES:
+        _print_value(name, getattr(behaviour, name))
     return 0
+
+
+def show_features(path: Path, line_no: int) -> int:
+    return asyncio.run(_show_features(path, line_no))
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -85,6 +128,8 @@ def main(argv: list[str] | None = None) -> int:
     scan_cmd.add_argument("logfile", type=Path)
     scan_cmd.add_argument("--all", action="store_true",
                           help="also show requests that matched no rule")
+    scan_cmd.add_argument("--redis", metavar="URL",
+                          help="keep per-IP history in Redis (default: in memory)")
 
     feat_cmd = sub.add_parser("features", help="show the extracted features of one log line")
     feat_cmd.add_argument("logfile", type=Path)
@@ -96,7 +141,7 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     if args.command == "features":
         return show_features(args.logfile, args.line)
-    return scan(args.logfile, args.all)
+    return scan(args.logfile, args.all, args.redis)
 
 
 if __name__ == "__main__":
