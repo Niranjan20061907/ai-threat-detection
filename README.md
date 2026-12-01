@@ -1,0 +1,71 @@
+# AI Web Threat Detection (from nginx logs)
+
+A real-time threat detection engine that reads nginx access logs and decides, request by request, whether the traffic is an attack. It combines **signature rules** (works on day 0) with an **ML ensemble** (autoencoder + random forest + isolation forest) that learns what normal traffic looks like.
+
+I'm building it **from scratch, step by step**, to learn how ML-based intrusion detection works end to end: log parsing, feature engineering, anomaly detection, async pipelines and real-time alerting.
+
+## Progress
+
+| Step | What | Status |
+|---|---|---|
+| 0 | Project setup + hand-labelled sample log (34 lines) | ✅ |
+| 1 | nginx log parser (never crashes on hostile input) | ✅ |
+| 2 | Rule engine: SQLi, XSS, traversal, command injection, Log4Shell, SSRF, CRLF, open redirect, scanners | ✅ |
+| 3 | Per-request features (entropy, encoding, structure) | ⏳ |
+| 4 | Per-IP behavioural features with Redis sliding windows | |
+| 5 | Feature encoding contract (35-dim vector) | |
+| 6–9 | Training data, 3-model ensemble, ONNX export, score fusion | |
+| 10–11 | Async 4-stage pipeline, log tailer with rotation handling | |
+| 12–14 | Postgres + FastAPI, WebSocket live alerts, dashboard | |
+| 15–16 | Docker Compose, attack simulator, retraining loop | |
+
+## Try it
+
+```bash
+cd backend
+python3 -m venv .venv
+.venv/bin/pip install --group dev
+
+.venv/bin/pytest -v                                              # 100 tests
+.venv/bin/python -m app scan ../data/sample-logs/sample-access.log
+```
+
+Example output:
+
+```
+LINE  SEV    SCORE  RULES                             IP             REQUEST
+  11  HIGH    0.85  SQL_INJECTION                     192.0.2.77     GET /products?id=1'%20OR%201=1--
+  15  MEDIUM  0.65  PATH_TRAVERSAL,DOUBLE_ENCODING    192.0.2.77     GET /download?file=%252e%252e%252f...
+  16  HIGH    0.95  COMMAND_INJECTION,PATH_TRAVERSAL  192.0.2.77     GET /tools/ping?host=127.0.0.1;cat%20/etc/passwd
+  17  HIGH    0.95  LOG4SHELL                         198.51.100.66  GET /
+  22  LOW     0.35  SCANNER_UA                        45.33.32.156   GET /.env
+
+34 lines | 32 parsed | 2 malformed | flagged: HIGH 7, MEDIUM 4, LOW 5
+```
+
+On the labelled sample: every single-request attack is caught, with zero false positives on normal traffic. Brute-force login attempts are (deliberately) not caught yet. Each line looks innocent on its own, and catching them needs per-IP behaviour (Step 4).
+
+## Design highlights so far
+
+- **Tests first.** A hand-labelled log (`data/sample-logs/labels.csv`) is the ground truth every detector is scored against.
+- **The parser never raises.** Logs contain attacker-controlled bytes, so bad lines return `None` instead of crashing a 24/7 pipeline.
+- **Measured before optimising.** A split-based "fast path" was benchmarked at only ~10% faster than the regex (`strptime` takes ~90% of parse time), so it was removed.
+- **Decode before matching.** Repeated URL-decoding defeats double-encoding evasion (`%252e%252e%252f` → `../`).
+- **Rules are data.** Each rule declares its regex, severity score and which fields it searches (Log4Shell is checked in the User-Agent and Referer too).
+- **Score = max + small boost.** Several weak signals can't outrank one critical one.
+- **False-positive tests for every rule.** `rock and roll`, `o'reilly`, `;jsessionid`, curl and Googlebot must stay clean.
+
+## Layout
+
+```
+backend/
+  app/
+    core/ingestion/parsers.py    nginx combined-format parser
+    core/features/patterns.py    attack regexes + URL decoding
+    core/features/signatures.py  scanner User-Agents
+    core/detection/rules.py      rule engine
+    core/detection/severity.py   LOW / MEDIUM / HIGH
+    __main__.py                  `python -m app scan` CLI
+  tests/
+data/sample-logs/                hand-labelled sample traffic
+```
