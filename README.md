@@ -4,6 +4,31 @@ A real-time threat detection engine that reads nginx access logs and decides, re
 
 I'm building it **from scratch, step by step**, to learn how ML-based intrusion detection works end to end: log parsing, feature engineering, anomaly detection, async pipelines and real-time alerting.
 
+## Architecture
+
+```mermaid
+flowchart LR
+    LOG["nginx access.log"] --> PARSE["Parser"]
+    PARSE --> REQ["Per-request features<br/>29 per request"]
+    PARSE --> IPW["Per-IP behaviour<br/>Redis sliding windows"]
+    REQ --> RULES["Rule engine<br/>signatures + behaviour"]
+    IPW --> RULES
+    REQ --> ML["ML ensemble<br/>autoencoder + random forest<br/>+ isolation forest"]
+    IPW --> ML
+    RULES --> FUSE["Score fusion<br/>LOW / MEDIUM / HIGH"]
+    ML --> FUSE
+    FUSE --> DB[("PostgreSQL")]
+    FUSE --> PUB["Redis pub/sub"] --> WS["WebSocket"] --> UI["Dashboard"]
+
+    classDef done fill:#1f6f43,stroke:#2ea043,color:#fff
+    classDef wip fill:#7d5a00,stroke:#d29922,color:#fff
+    classDef todo fill:#30363d,stroke:#6e7681,color:#c9d1d9
+    class LOG,PARSE,REQ,RULES done
+    class IPW wip
+    class ML,FUSE,DB,PUB,WS,UI todo
+```
+<sub>🟩 built · 🟨 in progress · ⬜ planned. Interactive map of the code: [GitDiagram](https://gitdiagram.com/Niranjan20061907/ai-threat-detection)</sub>
+
 ## Progress
 
 | Step | What | Status |
