@@ -11,7 +11,7 @@ In verbose mode spaces are ignored, so a real space is written as \s, and
 """
 
 import re
-from urllib.parse import unquote_plus
+from urllib.parse import unquote
 
 _FLAGS = re.IGNORECASE | re.VERBOSE
 
@@ -22,22 +22,36 @@ _FLAGS = re.IGNORECASE | re.VERBOSE
 _MAX_DECODE_ROUNDS = 5
 
 
-def decode_uri(text: str) -> str:
+def decode_uri_layers(text: str) -> tuple[str, int]:
     """
     URL-decode repeatedly until the text stops changing.
+    Returns (decoded_text, number_of_layers_removed).
 
     Attackers encode payloads so naive filters miss them:
-        '      -> %27     (single encoding)
-        %27    -> %2527   (double: '%' itself becomes %25)
+        '      -> %27     (single encoding, 1 layer)
+        %27    -> %2527   (double: '%' itself becomes %25, 2 layers)
     The server/app may decode more than once, so we must too. The round
     limit stops a hostile input from making us loop for a long time.
+
+    '+' means space in query strings, but only in the ORIGINAL text. It's
+    replaced once, up front, and doesn't count as a layer. If we turned '+'
+    into space on every round, an encoded plus (%2B -> '+') would wrongly
+    become a space too: "1%2B1" must decode to "1+1", not "1 1".
     """
+    text = text.replace("+", " ")
+    layers = 0
     for _ in range(_MAX_DECODE_ROUNDS):
-        decoded = unquote_plus(text)  # also turns '+' into a space
+        decoded = unquote(text)
         if decoded == text:
             break
         text = decoded
-    return text
+        layers += 1
+    return text, layers
+
+
+def decode_uri(text: str) -> str:
+    """Fully decoded text (see decode_uri_layers)."""
+    return decode_uri_layers(text)[0]
 
 
 # ---------------------------------------------------------------------------
@@ -117,3 +131,16 @@ OPEN_REDIRECT = re.compile(r"""
 # ---------------------------------------------------------------------------
 
 DOUBLE_ENCODED = re.compile(r"%25[0-9a-f]{2}", re.IGNORECASE)  # %25 = encoded '%'
+
+ENCODED_CHAR = re.compile(r"%[0-9a-f]{2}", re.IGNORECASE)  # any %xx sequence
+
+# ---------------------------------------------------------------------------
+# Groups
+# ---------------------------------------------------------------------------
+
+# Every URI attack family. The feature extractor counts how many match, to
+# give the ML models a summary of what the rules see.
+URI_ATTACK_PATTERNS: tuple[re.Pattern[str], ...] = (
+    SQLI, XSS, PATH_TRAVERSAL, COMMAND_INJECTION, LOG4SHELL, SSRF,
+    FILE_INCLUSION, CRLF_INJECTION, OPEN_REDIRECT,
+)

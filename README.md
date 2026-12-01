@@ -11,9 +11,9 @@ I'm building it **from scratch, step by step**, to learn how ML-based intrusion 
 | 0 | Project setup + hand-labelled sample log (34 lines) | ✅ |
 | 1 | nginx log parser (never crashes on hostile input) | ✅ |
 | 2 | Rule engine: SQLi, XSS, traversal, command injection, Log4Shell, SSRF, CRLF, open redirect, scanners | ✅ |
-| 3 | Per-request features (entropy, encoding, structure) | ⏳ |
-| 4 | Per-IP behavioural features with Redis sliding windows | |
-| 5 | Feature encoding contract (35-dim vector) | |
+| 3 | Per-request features: 29 measurements per request (entropy, encoding depth, structure, client) | ✅ |
+| 4 | Per-IP behavioural features with Redis sliding windows | ⏳ |
+| 5 | Feature encoding contract (fixed-length numeric vector) | |
 | 6–9 | Training data, 3-model ensemble, ONNX export, score fusion | |
 | 10–11 | Async 4-stage pipeline, log tailer with rotation handling | |
 | 12–14 | Postgres + FastAPI, WebSocket live alerts, dashboard | |
@@ -26,8 +26,9 @@ cd backend
 python3 -m venv .venv
 .venv/bin/pip install --group dev
 
-.venv/bin/pytest -v                                              # 100 tests
+.venv/bin/pytest -v                                              # 156 tests
 .venv/bin/python -m app scan ../data/sample-logs/sample-access.log
+.venv/bin/python -m app features ../data/sample-logs/sample-access.log --line 15
 ```
 
 Example output:
@@ -54,6 +55,9 @@ On the labelled sample: every single-request attack is caught, with zero false p
 - **Rules are data.** Each rule declares its regex, severity score and which fields it searches (Log4Shell is checked in the User-Agent and Referer too).
 - **Score = max + small boost.** Several weak signals can't outrank one critical one.
 - **False-positive tests for every rule.** `rock and roll`, `o'reilly`, `;jsessionid`, curl and Googlebot must stay clean.
+- **Features are a typed, frozen dataclass**, not a loose dict. A typo in a feature name is an error, and the field order defines the model's input order.
+- **Decode depth as a feature.** How many layers of URL encoding a request uses (`%252e` = 2) is a strong evasion signal; normal traffic is almost always 0.
+- **Precise definitions over library shortcuts.** Python's `is_private` treats documentation ranges like `192.0.2.0/24` as private, and `splitext('/.env')` returns no extension. Both would hide real signals, so both are defined explicitly and tested.
 
 ## Layout
 
@@ -62,10 +66,12 @@ backend/
   app/
     core/ingestion/parsers.py    nginx combined-format parser
     core/features/patterns.py    attack regexes + URL decoding
-    core/features/signatures.py  scanner User-Agents
+    core/features/signatures.py  scanner and crawler User-Agents
+    core/features/extractor.py   29 per-request features
+    core/features/stats.py       Shannon entropy
     core/detection/rules.py      rule engine
     core/detection/severity.py   LOW / MEDIUM / HIGH
-    __main__.py                  `python -m app scan` CLI
+    __main__.py                  CLI: `scan` and `features` commands
   tests/
 data/sample-logs/                hand-labelled sample traffic
 ```

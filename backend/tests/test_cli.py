@@ -21,3 +21,15 @@ def test_scan_all_shows_normal_lines(sample_log_path, capsys):
 def test_missing_file_returns_error_code(tmp_path, capsys):
     assert main(["scan", str(tmp_path / "nope.log")]) == 2
     assert "not a file" in capsys.readouterr().err
+
+
+def test_features_command_prints_every_feature(sample_log_path, capsys):
+    assert main(["features", str(sample_log_path), "--line", "15"]) == 0
+    out = capsys.readouterr().out
+    assert "decode_depth" in out and "has_double_encoding" in out
+    assert out.count("\n  ") == 29  # one indented row per feature
+
+
+def test_features_command_rejects_bad_lines(sample_log_path, capsys):
+    assert main(["features", str(sample_log_path), "--line", "34"]) == 1   # junk line
+    assert main(["features", str(sample_log_path), "--line", "999"]) == 2  # out of range
