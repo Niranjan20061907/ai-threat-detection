@@ -20,6 +20,7 @@ import redis.asyncio as aioredis
 from app.core.detection.rules import RuleEngine
 from app.core.detection.severity import Severity
 from app.core.features.aggregator import WindowAggregator
+from app.core.features.encoder import ENCODED_FEATURE_NAMES, SCHEMA_FINGERPRINT, encode
 from app.core.features.event_store import EventStore, InMemoryEventStore, RedisEventStore
 from app.core.features.extractor import FEATURE_NAMES, extract_request_features
 from app.core.features.window import WINDOW_FEATURE_NAMES
@@ -30,7 +31,7 @@ _MAX_REQUEST_WIDTH = 70
 
 def _print_value(name: str, value: object) -> None:
     shown = f"{value:.3f}" if isinstance(value, float) else repr(value)
-    print(f"  {name:<26} {shown}")
+    print(f"  {name:<30} {shown}")
 
 
 async def _scan(path: Path, show_all: bool, store: EventStore) -> int:
@@ -112,6 +113,10 @@ async def _show_features(path: Path, line_no: int) -> int:
     print(f"\nPer-IP window features ({target.ip}, replayed from line 1):")
     for name in WINDOW_FEATURE_NAMES:
         _print_value(name, getattr(behaviour, name))
+    print(f"\nModel input vector ({len(ENCODED_FEATURE_NAMES)} numbers, "
+          f"schema fingerprint {SCHEMA_FINGERPRINT}):")
+    for name, value in zip(ENCODED_FEATURE_NAMES, encode(request_features, behaviour)):
+        _print_value(name, value)
     return 0
 
 

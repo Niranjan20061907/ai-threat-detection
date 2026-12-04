@@ -3,9 +3,9 @@
 <img src=".github/banner.svg" width="100%" alt="AI Web Threat Detection: signature and behavioural detection over nginx access logs" />
 
 <img src="https://img.shields.io/badge/python-3.12+-0D1219?style=flat-square&logo=python&logoColor=00FF9C&labelColor=080B10" alt="Python 3.12+" />
-<img src="https://img.shields.io/badge/tests-192_passing-0D1219?style=flat-square&logo=pytest&logoColor=00FF9C&labelColor=080B10" alt="192 tests passing" />
+<img src="https://img.shields.io/badge/tests-230_passing-0D1219?style=flat-square&logo=pytest&logoColor=00FF9C&labelColor=080B10" alt="230 tests passing" />
 <img src="https://img.shields.io/badge/state-Redis-0D1219?style=flat-square&logo=redis&logoColor=00D9FF&labelColor=080B10" alt="Redis" />
-<img src="https://img.shields.io/badge/status-step_4_of_16-0D1219?style=flat-square&labelColor=080B10" alt="Status: step 4 of 16" />
+<img src="https://img.shields.io/badge/status-step_5_of_16-0D1219?style=flat-square&labelColor=080B10" alt="Status: step 5 of 16" />
 
 [Architecture](#architecture) · [Progress](#progress) · [Try it](#try-it) · [Design highlights](#design-highlights-so-far) · [Layout](#layout)
 
@@ -17,7 +17,7 @@ A real-time threat detection engine that reads nginx access logs and decides, re
 
 I'm building it **from scratch, step by step**, to learn how ML-based intrusion detection works end to end: log parsing, feature engineering, anomaly detection, async pipelines and real-time alerting.
 
-> **Status:** steps 0–4 are built and tested: parser, rule engine, per-request features, per-IP behaviour. The ML ensemble, API and dashboard below are **planned**, not implemented yet.
+> **Status:** steps 0–5 are built and tested: parser, rule engine, per-request features, per-IP behaviour, and the encoder that turns them into the model's 61-number input. The ML ensemble, API and dashboard below are **planned**, not implemented yet.
 
 ## Architecture
 
@@ -28,8 +28,9 @@ flowchart LR
     PARSE --> IPW["Per-IP behaviour<br/>Redis sliding windows"]
     REQ --> RULES["Rule engine<br/>signatures + behaviour"]
     IPW --> RULES
-    REQ --> ML["ML ensemble<br/>autoencoder + random forest<br/>+ isolation forest"]
-    IPW --> ML
+    REQ --> ENC["Encoder<br/>61-number vector<br/>+ schema fingerprint"]
+    IPW --> ENC
+    ENC --> ML["ML ensemble<br/>autoencoder + random forest<br/>+ isolation forest"]
     RULES --> FUSE["Score fusion<br/>LOW / MEDIUM / HIGH"]
     ML --> FUSE
     FUSE --> DB[("PostgreSQL")]
@@ -38,7 +39,7 @@ flowchart LR
     classDef done fill:#0B2A1F,stroke:#00FF9C,color:#E6EDF3
     classDef wip fill:#0B2230,stroke:#00D9FF,color:#E6EDF3
     classDef todo fill:#161B22,stroke:#3A4350,color:#8B949E
-    class LOG,PARSE,REQ,IPW,RULES done
+    class LOG,PARSE,REQ,IPW,RULES,ENC done
     class ML,FUSE,DB,PUB,WS,UI todo
 ```
 <sub>Green border: built · grey: planned. Interactive map of the code: [GitDiagram](https://gitdiagram.com/Niranjan20061907/ai-threat-detection)</sub>
@@ -52,8 +53,9 @@ flowchart LR
 | 2 | Rule engine: SQLi, XSS, traversal, command injection, Log4Shell, SSRF, CRLF, open redirect, scanners | ✅ |
 | 3 | Per-request features: 29 measurements per request (entropy, encoding depth, structure, client) | ✅ |
 | 4 | Per-IP behaviour: 13 sliding-window features in Redis + behaviour rules (brute force, error storms, floods) | ✅ |
-| 5 | Feature encoding contract (fixed-length numeric vector) | ⏳ |
-| 6–9 | Training data, 3-model ensemble, ONNX export, score fusion | |
+| 5 | Feature encoding: 42 named features → 61 numbers (one-hot, sin/cos time, log scaling) with a layout fingerprint | ✅ |
+| 6 | Training data: labelled normal + attack traffic | ⏳ |
+| 7–9 | 3-model ensemble, ONNX export, score fusion | |
 | 10–11 | Async 4-stage pipeline, log tailer with rotation handling | |
 | 12–14 | Postgres + FastAPI, WebSocket live alerts, dashboard | |
 | 15–16 | Docker Compose, attack simulator, retraining loop | |
@@ -65,7 +67,7 @@ cd backend
 python3 -m venv .venv
 .venv/bin/pip install -e . --group dev
 
-.venv/bin/pytest -v                                              # 192 tests
+.venv/bin/pytest -v                                              # 230 tests
 .venv/bin/python -m app scan ../data/sample-logs/sample-access.log
 .venv/bin/python -m app features ../data/sample-logs/sample-access.log --line 15
 ```
@@ -113,6 +115,8 @@ On the labelled sample: every attack is caught with zero false positives on norm
 - **Behaviour in Redis sorted sets.** One sorted set per IP (score = timestamp) makes every sliding window a single range query; five commands run in one atomic round trip, keys expire when an IP goes quiet, and history per IP is capped so a flood can't exhaust memory.
 - **Storage behind an interface.** The same contract tests run against an in-memory store and Redis, so the CLI needs no server and the service can share state across workers.
 - **Minimum sample sizes for ratios.** One 404 is a 100% error rate; behaviour rules only judge a ratio after enough requests.
+- **The encoder is a contract.** Models read positions, not names, so every feature is either encoded or excluded with a written reason (a test enforces it), and a SHA-256 fingerprint of the layout will stop a model from running on a vector it wasn't trained on.
+- **Encodings that don't lie to the model.** Categories are one-hot with an `other` bucket (GET=1, POST=2 would invent an order), file extensions are grouped by risk, hour and weekday are sin/cos so 23:00 sits next to 00:00, and attacker-controlled sizes and counts are log-scaled. Learned scaling waits for training so test data can't leak into it.
 - **Precise definitions over library shortcuts.** Python's `is_private` treats documentation ranges like `192.0.2.0/24` as private, and `splitext('/.env')` returns no extension. Both would hide real signals, so both are defined explicitly and tested.
 
 ## Layout
@@ -128,6 +132,7 @@ backend/
     core/features/window.py      13 per-IP sliding-window features
     core/features/event_store.py in-memory and Redis history stores
     core/features/aggregator.py  ties store + window maths together
+    core/features/encoder.py     features -> 61-number model input
     core/detection/rules.py      signature + behaviour rules
     core/detection/severity.py   LOW / MEDIUM / HIGH
     __main__.py                  CLI: `scan` and `features` commands
