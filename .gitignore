@@ -7,3 +7,4 @@ __pycache__/
 # Personal notes: never pushed
 private/
 *.egg-info/
+data/generated/

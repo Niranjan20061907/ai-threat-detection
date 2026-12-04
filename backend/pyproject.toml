@@ -14,8 +14,13 @@ dev = [
     "pytest>=8",
     "pytest-asyncio>=0.25",  # run `async def` tests
     "fakeredis>=2.26",       # in-memory Redis for tests, no server needed
+    {include-group = "ml"},  # tests also cover the training code
 ]
-# Training-only dependencies (torch, scikit-learn...) will get their own group in Phase C.
+# Training-only: building datasets and (from Step 7) training models.
+# Not part of the live service's dependencies.
+ml = [
+    "numpy>=2.1",
+]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
