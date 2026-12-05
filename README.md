@@ -3,9 +3,9 @@
 <img src=".github/banner.svg" width="100%" alt="AI Web Threat Detection: signature and behavioural detection over nginx access logs" />
 
 <img src="https://img.shields.io/badge/python-3.12+-0D1219?style=flat-square&logo=python&logoColor=00FF9C&labelColor=080B10" alt="Python 3.12+" />
-<img src="https://img.shields.io/badge/tests-250_passing-0D1219?style=flat-square&logo=pytest&logoColor=00FF9C&labelColor=080B10" alt="250 tests passing" />
+<img src="https://img.shields.io/badge/tests-266_passing-0D1219?style=flat-square&logo=pytest&logoColor=00FF9C&labelColor=080B10" alt="266 tests passing" />
 <img src="https://img.shields.io/badge/state-Redis-0D1219?style=flat-square&logo=redis&logoColor=00D9FF&labelColor=080B10" alt="Redis" />
-<img src="https://img.shields.io/badge/status-step_6_of_16-0D1219?style=flat-square&labelColor=080B10" alt="Status: step 6 of 16" />
+<img src="https://img.shields.io/badge/status-step_7_of_16-0D1219?style=flat-square&labelColor=080B10" alt="Status: step 7 of 16" />
 
 [Architecture](#architecture) · [Progress](#progress) · [Try it](#try-it) · [Design highlights](#design-highlights-so-far) · [Layout](#layout)
 
@@ -17,7 +17,7 @@ A real-time threat detection engine that reads nginx access logs and decides, re
 
 I'm building it **from scratch, step by step**, to learn how ML-based intrusion detection works end to end: log parsing, feature engineering, anomaly detection, async pipelines and real-time alerting.
 
-> **Status:** steps 0–5 are built and tested: parser, rule engine, per-request features, per-IP behaviour, the encoder that turns them into the model's 61-number input, and a ~150,000-row labelled dataset built by replaying simulated traffic through that same pipeline. The ML ensemble, API and dashboard below are **planned**, not implemented yet.
+> **Status:** steps 0–7 are built and tested: parser, rule engine, per-request features, per-IP behaviour, the encoder that turns them into the model's 61-number input, a ~155,000-row labelled dataset built by replaying simulated traffic through that same pipeline, and three trained models (random forest, isolation forest, autoencoder). Wiring the models into live scoring, the API and the dashboard are **planned**, not implemented yet.
 
 ## Architecture
 
@@ -41,9 +41,10 @@ flowchart LR
     classDef wip fill:#0B2230,stroke:#00D9FF,color:#E6EDF3
     classDef todo fill:#161B22,stroke:#3A4350,color:#8B949E
     class LOG,PARSE,REQ,IPW,RULES,ENC,SIM done
-    class ML,FUSE,DB,PUB,WS,UI todo
+    class ML wip
+    class FUSE,DB,PUB,WS,UI todo
 ```
-<sub>Green border: built · grey: planned. Interactive map of the code: [GitDiagram](https://gitdiagram.com/Niranjan20061907/ai-threat-detection)</sub>
+<sub>Green border: built · blue: trained, not yet serving live traffic · grey: planned. Interactive map of the code: [GitDiagram](https://gitdiagram.com/Niranjan20061907/ai-threat-detection)</sub>
 
 ## Progress
 
@@ -56,8 +57,9 @@ flowchart LR
 | 4 | Per-IP behaviour: 13 sliding-window features in Redis + behaviour rules (brute force, error storms, floods) | ✅ |
 | 5 | Feature encoding: 42 named features → 61 numbers (one-hot, sin/cos time, log scaling) with a layout fingerprint | ✅ |
 | 6 | Training data: simulated sessions (people, APIs, crawlers, 8 attack types) replayed through the real pipeline; train/test use different payloads | ✅ |
-| 7 | Train the models: random forest, isolation forest, autoencoder | ⏳ |
-| 8–9 | ONNX export, score fusion | |
+| 7 | Train and evaluate: random forest, isolation forest, autoencoder; thresholds from validation, quality gate | ✅ |
+| 8 | ONNX export + inference engine (no PyTorch in production) | ⏳ |
+| 9 | Score fusion | |
 | 10–11 | Async 4-stage pipeline, log tailer with rotation handling | |
 | 12–14 | Postgres + FastAPI, WebSocket live alerts, dashboard | |
 | 15–16 | Docker Compose, attack simulator, retraining loop | |
@@ -69,10 +71,11 @@ cd backend
 python3 -m venv .venv
 .venv/bin/pip install -e . --group dev
 
-.venv/bin/pytest -v                                              # 250 tests
+.venv/bin/pytest -v                                              # 266 tests
 .venv/bin/python -m app scan ../data/sample-logs/sample-access.log
 .venv/bin/python -m app features ../data/sample-logs/sample-access.log --line 15
 .venv/bin/python -m ml.build_dataset                             # ~35 s → data/generated/
+.venv/bin/python -m ml.train                                     # ~20 s → backend/models/
 ```
 
 Output of `scan` on the bundled sample log:
@@ -104,7 +107,26 @@ LINE  SEV    SCORE  RULES                                              IP       
 
 On the labelled sample: every attack is caught with zero false positives on normal traffic. Brute force is caught from the third failed login, and the successful login that follows is HIGH. The first two failures can't be flagged in real time: at that point they look exactly like a user mistyping a password.
 
+## Model results (Step 7)
+
+Test set: 77,629 requests from separate simulations, with attack payloads never seen in training. Thresholds are chosen on validation data; the test set is only used for this report.
+
+| | Precision | Recall | PR-AUC | False alarms | Stealth attackers¹ | Attacks the rules miss² |
+|---|---|---|---|---|---|---|
+| Rules (Steps 2–4) | 0.998 | 0.957 | 0.965 | 0.05% | 80.5% | — |
+| Random forest | 1.000 | 0.996 | 1.000 | 0.00% | 94.9% | 92.5% |
+| Autoencoder | 0.984 | 0.989 | 0.999 | 0.45% | 54.3% | 93.3% |
+| Isolation forest | 0.978 | 0.719 | 0.974 | 0.45% | 0.4% | 49.5% |
+
+¹ Payloads from attackers who otherwise browse like a normal user. ² 730 test attacks (SQL comments, HTML entities, IPs written in decimal...) that no rule flags.
+
+These numbers come from **synthetic** traffic and are optimistic: the simulator and the detector were written by the same person. The interesting part is what they revealed (see the first highlight below), not the decimals.
+
 ## Design highlights so far
+
+- **Caught shortcut learning with a targeted probe.** The first random forest scored F1 0.999 on unseen payloads, which was too good. Its top features were session behaviour (error rate, referer), so I tested attackers who browse normally and slip in one payload every few pages: recall fell to **68%**, and the isolation forest caught under 1%. The models had learned "noisy session = attack". Adding these stealth attackers to the training data brought the forest to ~95%, and stealth recall is now part of the quality gate so a retrain can't regress silently.
+- **No number is chosen on the test set.** Validation is split off by whole session (rows from one session share window features, so a row-level split leaks). The forest's threshold maximises validation F1; the autoencoder's and isolation forest's are the 99.5th percentile of normal validation traffic, accepting ~0.5% false alarms by design. The robust scaler (median/IQR) is fitted on training rows only.
+- **A quality gate, and a record of every run.** Training exits non-zero unless the forest reaches F1 ≥ 0.80, PR-AUC ≥ 0.85 and stealth recall ≥ 0.80 on the test set; every run appends its parameters and metrics to `runs.jsonl`, and artefacts carry the feature-layout fingerprint.
 
 - **Tests first.** A hand-labelled log (`data/sample-logs/labels.csv`) is the ground truth every detector is scored against.
 - **The parser never raises.** Logs contain attacker-controlled bytes, so bad lines return `None` instead of crashing a 24/7 pipeline.
@@ -145,6 +167,12 @@ backend/
     payloads.py                  attack payloads, split train / test
     traffic.py                   session simulator -> labelled access logs
     build_dataset.py             replays logs -> X.npy, y.npy, meta.json
+    data.py                      load a split, session-grouped validation split
+    scaling.py                   robust scaler (median / IQR), JSON-serialisable
+    forests.py                   random forest + isolation forest
+    autoencoder.py               PyTorch autoencoder, early stopping
+    metrics.py                   precision, recall, F1, PR-AUC, thresholds
+    train.py                     train, evaluate, quality gate, save artefacts
   tests/
 data/sample-logs/                hand-labelled sample traffic
 ```
