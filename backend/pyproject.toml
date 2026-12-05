@@ -20,6 +20,8 @@ dev = [
 # Not part of the live service's dependencies.
 ml = [
     "numpy>=2.1",
+    "scikit-learn>=1.6",   # random forest, isolation forest, metrics
+    "torch>=2.9",          # autoencoder
 ]
 
 [tool.pytest.ini_options]
