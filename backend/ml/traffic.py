@@ -55,6 +55,7 @@ class Record:
     label: str      # "normal" | "attack"
     category: str
     note: str
+    session: int = 0    # which simulated actor sent it (for group-aware splits)
 
 
 # ---------------------------------------------------------------------------
@@ -132,6 +133,7 @@ class _Session:
     t: datetime
     label: str
     category: str
+    session: int = 0
     records: list[Record] = field(default_factory=list)
 
     def wait(self, seconds: float) -> None:
@@ -144,7 +146,7 @@ class _Session:
         line = (f'{self.ip} - - [{stamp}] "{method} {uri} {proto}" {status} {size} '
                 f'"{referer}" "{ua if ua is not None else self.ua}"')
         self.records.append(Record(self.t, line, label or self.label,
-                                   category or self.category, note))
+                                   category or self.category, note, self.session))
 
 
 # ---------------------------------------------------------------------------
@@ -169,7 +171,7 @@ def _page_uri(rng: random.Random) -> str:
     return rng.choice(("/", "/cart", "/account", "/about", "/contact", "/products"))
 
 
-def _assets(s: _Session, page: str) -> None:
+def _assets(s: _Session, page: str, **labels: str) -> None:
     for _ in range(s.rng.randint(0, 6)):
         s.wait(s.rng.uniform(0.0, 0.4))
         asset = s.rng.choice((
@@ -177,7 +179,7 @@ def _assets(s: _Session, page: str) -> None:
             f"/images/p{s.rng.randint(1, 5000)}.jpg", "/fonts/inter.woff2", "/favicon.ico"))
         status = 304 if s.rng.random() < 0.3 else 200
         s.hit("GET", asset, status, 0 if status == 304 else s.rng.randint(800, 250_000),
-              referer=SITE + page)
+              referer=SITE + page, **labels)
 
 
 def _browse(s: _Session) -> None:
@@ -274,17 +276,49 @@ def _recon(s: _Session, split: str) -> None:
         s.wait(s.rng.uniform(1, 15))
 
 
-def _injection(family: str) -> Callable[[_Session, str], None]:
+def _payload_uri(s: _Session, family: str, split: str) -> str:
+    path, param = s.rng.choice(TARGETS[family])
+    return f"{path}?{param}={_encode(s.rng, s.rng.choice(pool(family, split)))}"
+
+
+def _stealth(s: _Session, family: str, split: str) -> None:
+    """
+    A careful human attacker: a real browser, real browsing (pages, assets,
+    referers, reading time), and now and then one payload, which the app
+    usually answers with 200. Their BEHAVIOUR looks normal; only the
+    payload requests themselves are malicious. This is the case that shows
+    whether a model learned the attack or just "noisy sessions".
+    """
+    s.ua = s.rng.choice(BROWSER_UAS)
+    previous, sent = "-", 0
+    for i in range(pages := s.rng.randint(4, 15)):
+        page = _page_uri(s.rng)
+        s.hit("GET", page, 200, s.rng.randint(5_000, 60_000), referer=previous,
+              label="normal", category="recon")
+        _assets(s, page, label="normal", category="recon")
+        previous = SITE + page
+        s.wait(s.rng.lognormvariate(2.3, 0.8))
+        if s.rng.random() < 0.35 or (i == pages - 1 and sent == 0):
+            s.hit("GET", _payload_uri(s, family, split), 200 if s.rng.random() < 0.85 else 500,
+                  s.rng.randint(3_000, 40_000), referer=previous,
+                  note=f"{family} attempt (stealth)")
+            sent += 1
+            s.wait(s.rng.lognormvariate(2.3, 0.8))
+
+
+def _injection(family: str, style: str | None = None) -> Callable[[_Session, str], None]:
     def run(s: _Session, split: str) -> None:
+        chosen = style or s.rng.choices(("automated", "manual", "stealth"), (4, 3, 3))[0]
+        if chosen == "stealth":
+            return _stealth(s, family, split)
         s.ua = _attacker_ua(s, split)
         _recon(s, split)
-        automated = s.rng.random() < 0.5
+        automated = chosen == "automated"
         for _ in range(s.rng.randint(10, 60) if automated else s.rng.randint(3, 12)):
-            path, param = s.rng.choice(TARGETS[family])
-            payload = s.rng.choice(pool(family, split))
-            status = s.rng.choice((200, 200, 500, 400, 403))
-            s.hit("GET", f"{path}?{param}={_encode(s.rng, payload)}", status,
-                  s.rng.randint(150, 40_000), note=f"{family} attempt")
+            # Most apps answer bad input with 200; some error out or block.
+            status = s.rng.choices((200, 500, 400, 403), weights=(60, 15, 15, 10))[0]
+            s.hit("GET", _payload_uri(s, family, split), status, s.rng.randint(150, 40_000),
+                  note=f"{family} attempt")
             s.wait(s.rng.uniform(0.2, 2) if automated else s.rng.uniform(3, 20))
     return run
 
@@ -378,7 +412,8 @@ def generate(split: str, sessions: int = 2000, seed: int = 1) -> list[Record]:
             ip, ua = _identity(rng, label, category, first_attacker and label == "attack")
             first_attacker &= label != "attack"
             start = START + timedelta(seconds=rng.uniform(0, SPAN.total_seconds()))
-            s = _Session(random.Random(rng.random()), ip, ua, start, label, category)
+            s = _Session(random.Random(rng.random()), ip, ua, start, label, category,
+                         session_no)
             if label == "attack":
                 _ATTACKS[category](s, split)
             else:
@@ -395,6 +430,6 @@ def write_log(records: list[Record], log_path: Path, labels_path: Path) -> None:
     log_path.write_text("".join(r.line + "\n" for r in records), encoding="utf-8")
     with labels_path.open("w", newline="", encoding="utf-8") as f:
         writer = csv.writer(f, lineterminator="\n")
-        writer.writerow(["line", "label", "category", "note"])
+        writer.writerow(["line", "label", "category", "session", "note"])
         for i, r in enumerate(records, start=1):
-            writer.writerow([i, r.label, r.category, r.note])
+            writer.writerow([i, r.label, r.category, r.session, r.note])

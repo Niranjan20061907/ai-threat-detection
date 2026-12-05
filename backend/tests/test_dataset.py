@@ -105,7 +105,7 @@ def test_write_log_produces_matching_label_file(tmp_path, train_records):
     write_log(train_records, log, labels)
     assert len(log.read_text().splitlines()) == len(train_records)
     rows = labels.read_text().splitlines()
-    assert rows[0] == "line,label,category,note"
+    assert rows[0] == "line,label,category,session,note"
     assert len(rows) == len(train_records) + 1
 
 
@@ -124,6 +124,7 @@ def test_dataset_shape_and_types(dataset, train_records):
     assert np.isfinite(dataset.X).all()
     assert dataset.y.tolist() == [int(r.label == "attack") for r in train_records]
     assert len(dataset.categories) == len(train_records)
+    assert dataset.sessions.tolist() == [r.session for r in train_records]
 
 
 def column(dataset, name):
@@ -170,6 +171,8 @@ def test_command_writes_both_splits_with_metadata(tmp_path, capsys):
         assert meta["schema_fingerprint"] == SCHEMA_FINGERPRINT
         assert meta["feature_names"] == list(ENCODED_FEATURE_NAMES)
         assert (tmp_path / split / "access.log").is_file()
+        for name in ("categories", "sessions", "rule_flagged", "notes"):
+            assert len(np.load(tmp_path / split / f"{name}.npy")) == len(y)
     out = capsys.readouterr().out
     assert "train" in out and "test" in out and "rules catch" in out
 
@@ -193,3 +196,13 @@ def test_test_split_includes_attacks_the_rules_miss():
 
     missed = [p for f in INJECTION_FAMILIES for p in pool(f, "test") if not caught(p)]
     assert len(missed) >= 5, missed
+
+
+def test_stealth_attackers_browse_normally_between_payloads(train_records):
+    # Their page views are labelled normal; only the payload requests are attacks.
+    stealth = {r.session for r in train_records if r.note.endswith("(stealth)")}
+    assert stealth
+    rows = [r for r in train_records if r.session in stealth]
+    assert {r.label for r in rows} == {"normal", "attack"}
+    assert all(r.label == "attack" for r in rows if r.note.endswith("(stealth)"))
+    assert all(parse_line(r.line).status_code < 400 for r in rows if r.label == "normal")
