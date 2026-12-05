@@ -8,3 +8,4 @@ __pycache__/
 private/
 *.egg-info/
 data/generated/
+backend/models/
