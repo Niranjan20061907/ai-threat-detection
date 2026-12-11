@@ -45,10 +45,10 @@ The URI is split at the first `?` into path and query string.
 ## How it's tested
 
 `tests/test_parsers.py` covers:
-- every valid line in the sample log parses to the right fields
-- the malformed lines in the sample return `None`
-- hostile inputs: empty lines, binary junk, a TLS handshake, missing fields, a non-numeric status, an impossible date, a lowercase method, a missing protocol
-- quotes inside the User-Agent, `-` for size and referer, IPv6 addresses
+- every field of a valid line, the timezone kept on the timestamp, and that records can't be modified
+- edge cases of valid lines: no query string, an empty query (`/a?`), only the first `?` splitting path from query, `-` placeholders for size and referer, an IPv6 client, a trailing newline, a raw quote inside the User-Agent
+- bad input returning `None`: an empty line, a blank line, garbage, a binary request (TLS handshake), an impossible date, a non-numeric status, a truncated line
+- every line of the sample log against its label (valid lines parse, malformed ones don't)
 
 ## Results
 
