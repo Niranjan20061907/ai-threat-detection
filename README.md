@@ -5,9 +5,9 @@
 <img src="https://img.shields.io/badge/python-3.12+-0D1219?style=flat-square&logo=python&logoColor=00FF9C&labelColor=080B10" alt="Python 3.12+" />
 <img src="https://img.shields.io/badge/tests-281_passing-0D1219?style=flat-square&logo=pytest&logoColor=00FF9C&labelColor=080B10" alt="281 tests passing" />
 <img src="https://img.shields.io/badge/state-Redis-0D1219?style=flat-square&logo=redis&logoColor=00D9FF&labelColor=080B10" alt="Redis" />
-<img src="https://img.shields.io/badge/status-step_8_of_16-0D1219?style=flat-square&labelColor=080B10" alt="Status: step 8 of 16" />
+<img src="https://img.shields.io/badge/status-step_8_of_17-0D1219?style=flat-square&labelColor=080B10" alt="Status: step 8 of 17" />
 
-[Build log](docs/README.md) · [Architecture](#architecture) · [Progress](#progress) · [Try it](#try-it) · [Design highlights](#design-highlights-so-far) · [Layout](#layout)
+[Build log](docs/README.md) · [Roadmap](docs/ROADMAP.md) · [Architecture](#architecture) · [Progress](#progress) · [Try it](#try-it) · [Design highlights](#design-highlights-so-far) · [Layout](#layout)
 
 </div>
 
@@ -61,10 +61,14 @@ flowchart LR
 | 6 | Training data: simulated sessions (people, APIs, crawlers, 8 attack types) replayed through the real pipeline; train/test use different payloads | ✅ |
 | 7 | Train and evaluate: random forest, isolation forest, autoencoder; thresholds from validation, quality gate | ✅ |
 | 8 | ONNX export + inference engine: parity-tested, checksummed, batch inference, rules-only fallback | ✅ |
-| 9 | Score fusion: rules + three models → one score and severity | ⏳ |
-| 10–11 | Async 4-stage pipeline, log tailer with rotation handling | |
-| 12–14 | Postgres + FastAPI, WebSocket live alerts, dashboard | |
-| 15–16 | Docker Compose, attack simulator, retraining loop | |
+| 9 | Hardening: CI, licence, input-length cap, trusted-proxy client IP, circularity experiment, more attack types | ⏳ |
+| 10 | Score fusion: rules + three models → one score and severity | |
+| 11–12 | Async 4-stage pipeline, log tailer with rotation handling | |
+| 13 | Evaluation on a public dataset and at realistic attack rates | |
+| 14–15 | Postgres + FastAPI, WebSocket live alerts, dashboard | |
+| 16–17 | Docker Compose, traffic simulator, retraining loop | |
+
+Known shortcomings and the order they get fixed in: [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## Try it
 

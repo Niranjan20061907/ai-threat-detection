@@ -1,0 +1,77 @@
+# Roadmap
+
+Where the project stands after Step 8, what's wrong with it, and the order I'll fix and finish it in.
+
+## Where it stands
+
+**Working and tested (Steps 0–8):** log parser, rule engine, 42 features, the 61-column encoding contract, a simulated labelled dataset, three trained models, and an ONNX inference engine with a rules-only fallback. 281 tests.
+
+**Not working yet:** nothing reads a live log, there is no API or dashboard, and the three model scores aren't combined into a verdict. It's a library and command-line tools, not a running service.
+
+## Shortcomings
+
+Grouped by what they put at risk, most serious first within each group.
+
+### A. Credibility of the ML results
+
+| # | Problem | Evidence | Fix | Where |
+|---|---|---|---|---|
+| A1 | All training and test data comes from my own simulator | the autoencoder's false-alarm rate is 36% on hand-written normal traffic vs 0.45% on simulated | evaluate on a public labelled dataset (CSIC 2010); report both numbers side by side | Step 13 |
+| A2 | Possible circularity: `attack_pattern_count` gives the models the rules' answer | not yet measured | retrain without it and report the difference | Step 9 |
+| A3 | Attack types never simulated: open redirect, CRLF injection, file inclusion | the forest misses the hand-written open redirect | add those sessions to the simulator | Step 9 |
+| A4 | Anomaly thresholds are set on simulated normal traffic | see A1 | recalibrate on each deployment's own normal traffic before the anomaly models may alert | Step 13 |
+| A5 | Metrics are per request; an analyst deals in incidents | at 0.1% real attack traffic, a 0.45% false-alarm rate is ~4 false alarms per real one | report alert volume per day and per incident at realistic attack rates | Step 13 |
+| A6 | ~22% of simulated traffic is attacks, far above reality | — | report precision at realistic base rates (A5) | Step 13 |
+
+### B. Detection gaps
+
+| # | Problem | Fix | Where |
+|---|---|---|---|
+| B1 | Behind a proxy or CDN every request has the proxy's IP, so per-IP behaviour merges all users | read the client IP from `X-Forwarded-For`, trusting only configured proxy addresses | Step 9 |
+| B2 | Distributed attacks (credential stuffing from many IPs) and IPv6 address rotation beat per-IP windows | add per-endpoint and per-/64 windows | Step 16 |
+| B3 | POST bodies aren't in access logs, so body payloads are invisible | out of scope for a log-based detector; state it clearly | README |
+| B4 | No score fusion: three scores, no verdict | Step 10 | Step 10 |
+
+### C. Engineering
+
+| # | Problem | Fix | Where |
+|---|---|---|---|
+| C1 | Tests only run on my laptop | GitHub Actions on every push, with a badge | Step 9 |
+| C2 | No linter or type checker | ruff in CI | Step 9 |
+| C3 | No limit on input length: a 4 MB line costs 266 ms of regex time | cap line length and field length in the parser, count what's cut | Step 9 |
+| C4 | No licence, so nobody may legally reuse the code | add a licence file | Step 9 |
+| C5 | Dependencies are ranges, not pinned | a lockfile | Step 15 |
+| C6 | Model files aren't versioned | version in the manifest; keep the previous model for rollback | Step 17 |
+| C7 | Manifest checksums catch accidents, not tampering by someone who can rewrite the manifest | sign artefacts | later |
+
+### D. Product
+
+| # | Problem | Where |
+|---|---|---|
+| D1 | Nothing runs live: no tailer, pipeline, API or dashboard | Steps 11–15 |
+| D2 | Can't be tried in one command | Step 16 (Docker Compose) |
+| D3 | No demo a reviewer can watch | Step 16 (demo GIF in the README) |
+
+## The plan
+
+The order puts cheap fixes to real problems first, then makes the system run, then measures it honestly.
+
+| Step | What | Fixes |
+|---|---|---|
+| **9** | **Hardening:** CI + ruff, licence, input-length cap, trusted-proxy client IP, the circularity experiment, open-redirect / CRLF / file-inclusion sessions | A2 A3 B1 C1–C4 |
+| 10 | Score fusion: calibrated scores, signature override, measured against each model alone | B4 |
+| 11 | Async 4-stage pipeline with bounded queues and batched inference | D1 |
+| 12 | Log tailer that survives log rotation and restarts | D1 |
+| 13 | **Honest evaluation:** CSIC 2010, threshold recalibration, alert volume at realistic attack rates | A1 A4 A5 A6 |
+| 14 | Postgres + FastAPI: stored alerts, analyst review labels | D1 |
+| 15 | Live alerts over WebSocket, dashboard, lockfile | D1 C5 |
+| 16 | Docker Compose, traffic simulator against a real nginx, per-endpoint windows, demo GIF | B2 D2 D3 |
+| 17 | Retraining from reviewed alerts, with the quality gate and rollback | C6 |
+
+Why evaluation (13) sits in the middle and not at the end: fusion weights and thresholds (10) are guesses until they're checked against data I didn't generate, and it's better to find that out before building an API and dashboard on top of them.
+
+## Rules for the work
+
+- Tests first; every commit passes the full suite.
+- Every number in the docs is measured, and the command that measured it is in the docs.
+- A step isn't done until its page in this build log says what it *doesn't* do.

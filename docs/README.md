@@ -43,6 +43,8 @@ Training side:  6 simulated traffic → labelled datasets   7 training + quality
 | 7 | [Training the models](07-training-models.md) | Three models, leak-free evaluation, and catching shortcut learning |
 | 8 | [ONNX and inference](08-onnx-inference.md) | Production runs the models without PyTorch, and degrades safely |
 
+What's still wrong, and the plan for Steps 9–17: [ROADMAP.md](ROADMAP.md).
+
 ## Principles that run through every step
 
 - **Tests first.** Each step starts with failing tests that describe the behaviour, then the code that makes them pass. 281 tests at Step 8.
