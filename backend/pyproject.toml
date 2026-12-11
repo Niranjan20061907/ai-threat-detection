@@ -16,12 +16,22 @@ dev = [
     "fakeredis>=2.26",       # in-memory Redis for tests, no server needed
     {include-group = "ml"},  # tests also cover the training code
 ]
-# Training-only: building datasets and (from Step 7) training models.
+# What the live service needs to run trained models: a small CPU runtime,
+# no PyTorch or scikit-learn. Optional: without it the service runs in
+# rules-only mode.
+inference = [
+    "numpy>=2.1",
+    "onnxruntime>=1.20",
+]
+# Training-only: building datasets, training models, exporting them to ONNX.
 # Not part of the live service's dependencies.
 ml = [
-    "numpy>=2.1",
+    {include-group = "inference"},
     "scikit-learn>=1.6",   # random forest, isolation forest, metrics
     "torch>=2.9",          # autoencoder
+    "onnx>=1.17",          # the model file format
+    "onnxscript>=0.2",     # used by PyTorch's ONNX exporter
+    "skl2onnx>=1.18",      # scikit-learn -> ONNX
 ]
 
 [tool.pytest.ini_options]
