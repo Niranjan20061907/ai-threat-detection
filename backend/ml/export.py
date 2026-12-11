@@ -4,9 +4,9 @@ Export the trained models to ONNX:
     python -m ml.export [--models backend/models] [--data ../data/generated]
 
 ONNX is a framework-neutral model format: a graph of standard operations.
-One small runtime (onnxruntime, ~20 MB) runs models that came from
+One runtime (onnxruntime, 85 MB installed) runs models that came from
 PyTorch AND scikit-learn, so the live service doesn't install PyTorch
-(~1 GB) or scikit-learn at all.
+(634 MB) or scikit-learn (47 MB) at all.
 
 What gets written next to the trained models:
   autoencoder.onnx       input: scaled features -> output: reconstruction
@@ -29,6 +29,7 @@ with a parity check: ONNX vs original outputs on real rows.
 import argparse
 import hashlib
 import json
+import logging
 import sys
 from datetime import UTC, datetime
 from pathlib import Path
@@ -46,7 +47,7 @@ from ml.scaling import RobustScaler
 
 DEFAULT_MODELS = Path(__file__).resolve().parents[1] / "models"
 DEFAULT_DATA = Path(__file__).resolve().parents[2] / "data" / "generated"
-OPSET = 17                      # ONNX operator-set version (what operations exist)
+OPSET = 18                      # ONNX operator-set version (what operations exist)
 ML_OPSET = 3                    # version of the tree-ensemble operators
 INPUT = "features"
 
@@ -77,6 +78,9 @@ def _sha256(path: Path) -> str:
 
 def _export_autoencoder(model: Autoencoder, path: Path) -> None:
     n = model.config["n_features"]
+    # The exporter logs that optional torchvision operators are unavailable;
+    # this model uses none of them.
+    logging.getLogger("torch.onnx").setLevel(logging.ERROR)
     # torch.export traces the model with an example input; the batch size is
     # declared dynamic so the graph accepts 1 row or 10,000.
     program = torch.onnx.export(
