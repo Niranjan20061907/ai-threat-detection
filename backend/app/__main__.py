@@ -1,7 +1,7 @@
 """
 Command-line entry point:
     python -m app scan <logfile> [--all] [--redis URL]
-    python -m app features <logfile> [--line N]
+    python -m app features <logfile> [--line N] [--models DIR]
 
 `python -m app` runs this file because it's the package's __main__ module.
 
@@ -17,6 +17,7 @@ from pathlib import Path
 
 import redis.asyncio as aioredis
 
+from app.core.detection.inference import load_engine
 from app.core.detection.rules import RuleEngine
 from app.core.detection.severity import Severity
 from app.core.features.aggregator import WindowAggregator
@@ -85,7 +86,7 @@ def scan(path: Path, show_all: bool, redis_url: str | None = None) -> int:
     return asyncio.run(_scan_with_store(path, show_all, redis_url))
 
 
-async def _show_features(path: Path, line_no: int) -> int:
+async def _show_features(path: Path, line_no: int, models: Path | None = None) -> int:
     with path.open(encoding="utf-8", errors="replace") as f:
         lines = f.read().splitlines()
     if not 1 <= line_no <= len(lines):
@@ -115,13 +116,26 @@ async def _show_features(path: Path, line_no: int) -> int:
         _print_value(name, getattr(behaviour, name))
     print(f"\nModel input vector ({len(ENCODED_FEATURE_NAMES)} numbers, "
           f"schema fingerprint {SCHEMA_FINGERPRINT}):")
-    for name, value in zip(ENCODED_FEATURE_NAMES, encode(request_features, behaviour)):
+    vector = encode(request_features, behaviour)
+    for name, value in zip(ENCODED_FEATURE_NAMES, vector):
         _print_value(name, value)
+
+    if models is not None:
+        engine, reason = load_engine(models)
+        if engine is None:
+            print(f"\nML models not used, rules only: {reason}")
+        else:
+            scores = engine.predict([vector])
+            print(f"\nModel scores ({reason}):")
+            for name in ("random_forest", "isolation_forest", "autoencoder"):
+                flagged = "ATTACK" if getattr(scores, f"{name}_flag")[0] else "normal"
+                print(f"  {name:<30} {getattr(scores, name)[0]:>8.4f}  "
+                      f"threshold {engine.thresholds[name]:.4f}  -> {flagged}")
     return 0
 
 
-def show_features(path: Path, line_no: int) -> int:
-    return asyncio.run(_show_features(path, line_no))
+def show_features(path: Path, line_no: int, models: Path | None = None) -> int:
+    return asyncio.run(_show_features(path, line_no, models))
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -139,13 +153,15 @@ def main(argv: list[str] | None = None) -> int:
     feat_cmd = sub.add_parser("features", help="show the extracted features of one log line")
     feat_cmd.add_argument("logfile", type=Path)
     feat_cmd.add_argument("--line", type=int, default=1, help="line number (default: 1)")
+    feat_cmd.add_argument("--models", type=Path, metavar="DIR",
+                          help="also score the line with the exported models in DIR")
 
     args = parser.parse_args(argv)
     if not args.logfile.is_file():
         print(f"error: {args.logfile} is not a file", file=sys.stderr)
         return 2
     if args.command == "features":
-        return show_features(args.logfile, args.line)
+        return show_features(args.logfile, args.line, args.models)
     return scan(args.logfile, args.all, args.redis)
 
 

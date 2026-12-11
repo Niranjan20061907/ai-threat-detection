@@ -48,3 +48,10 @@ def test_scan_catches_brute_force(sample_log_path, capsys):
 def test_features_command_rejects_bad_lines(sample_log_path, capsys):
     assert main(["features", str(sample_log_path), "--line", "34"]) == 1   # junk line
     assert main(["features", str(sample_log_path), "--line", "999"]) == 2  # out of range
+
+
+def test_features_command_falls_back_to_rules_when_models_are_missing(sample_log_path, tmp_path,
+                                                                      capsys):
+    assert main(["features", str(sample_log_path), "--line", "15",
+                 "--models", str(tmp_path / "none")]) == 0
+    assert "rules only" in capsys.readouterr().out
