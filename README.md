@@ -3,11 +3,11 @@
 <img src=".github/banner.svg" width="100%" alt="AI Web Threat Detection: signature and behavioural detection over nginx access logs" />
 
 <img src="https://img.shields.io/badge/python-3.12+-0D1219?style=flat-square&logo=python&logoColor=00FF9C&labelColor=080B10" alt="Python 3.12+" />
-<img src="https://img.shields.io/badge/tests-266_passing-0D1219?style=flat-square&logo=pytest&logoColor=00FF9C&labelColor=080B10" alt="266 tests passing" />
+<img src="https://img.shields.io/badge/tests-281_passing-0D1219?style=flat-square&logo=pytest&logoColor=00FF9C&labelColor=080B10" alt="281 tests passing" />
 <img src="https://img.shields.io/badge/state-Redis-0D1219?style=flat-square&logo=redis&logoColor=00D9FF&labelColor=080B10" alt="Redis" />
-<img src="https://img.shields.io/badge/status-step_7_of_16-0D1219?style=flat-square&labelColor=080B10" alt="Status: step 7 of 16" />
+<img src="https://img.shields.io/badge/status-step_8_of_16-0D1219?style=flat-square&labelColor=080B10" alt="Status: step 8 of 16" />
 
-[Architecture](#architecture) · [Progress](#progress) · [Try it](#try-it) · [Design highlights](#design-highlights-so-far) · [Layout](#layout)
+[Build log](docs/README.md) · [Architecture](#architecture) · [Progress](#progress) · [Try it](#try-it) · [Design highlights](#design-highlights-so-far) · [Layout](#layout)
 
 </div>
 
@@ -17,7 +17,9 @@ A real-time threat detection engine that reads nginx access logs and decides, re
 
 I'm building it **from scratch, step by step**, to learn how ML-based intrusion detection works end to end: log parsing, feature engineering, anomaly detection, async pipelines and real-time alerting.
 
-> **Status:** steps 0–7 are built and tested: parser, rule engine, per-request features, per-IP behaviour, the encoder that turns them into the model's 61-number input, a ~155,000-row labelled dataset built by replaying simulated traffic through that same pipeline, and three trained models (random forest, isolation forest, autoencoder). Wiring the models into live scoring, the API and the dashboard are **planned**, not implemented yet.
+> **Status:** steps 0–8 are built and tested: parser, rule engine, per-request features, per-IP behaviour, the encoder that turns them into the model's 61-number input, a ~155,000-row labelled dataset built by replaying simulated traffic through that same pipeline, three trained models (random forest, isolation forest, autoencoder), and an ONNX inference engine that runs them without PyTorch and falls back to rules-only mode if they can't be used. Combining the scores into one verdict, the live pipeline, the API and the dashboard are **planned**, not implemented yet.
+>
+> **How and why each step was built:** see the [build log](docs/README.md), one page per step.
 
 ## Architecture
 
@@ -31,7 +33,7 @@ flowchart LR
     REQ --> ENC["Encoder<br/>61-number vector<br/>+ schema fingerprint"]
     IPW --> ENC
     SIM["Training data<br/>simulated sessions,<br/>replayed through the pipeline"] -.-> ML
-    ENC --> ML["ML ensemble<br/>autoencoder + random forest<br/>+ isolation forest"]
+    ENC --> ML["ML ensemble (ONNX)<br/>autoencoder + random forest<br/>+ isolation forest"]
     RULES --> FUSE["Score fusion<br/>LOW / MEDIUM / HIGH"]
     ML --> FUSE
     FUSE --> DB[("PostgreSQL")]
@@ -44,7 +46,7 @@ flowchart LR
     class ML wip
     class FUSE,DB,PUB,WS,UI todo
 ```
-<sub>Green border: built · blue: trained, not yet serving live traffic · grey: planned. Interactive map of the code: [GitDiagram](https://gitdiagram.com/Niranjan20061907/ai-threat-detection)</sub>
+<sub>Green border: built · blue: trained and runnable, scores not yet combined into verdicts · grey: planned. Interactive map of the code: [GitDiagram](https://gitdiagram.com/Niranjan20061907/ai-threat-detection)</sub>
 
 ## Progress
 
@@ -58,8 +60,8 @@ flowchart LR
 | 5 | Feature encoding: 42 named features → 61 numbers (one-hot, sin/cos time, log scaling) with a layout fingerprint | ✅ |
 | 6 | Training data: simulated sessions (people, APIs, crawlers, 8 attack types) replayed through the real pipeline; train/test use different payloads | ✅ |
 | 7 | Train and evaluate: random forest, isolation forest, autoencoder; thresholds from validation, quality gate | ✅ |
-| 8 | ONNX export + inference engine (no PyTorch in production) | ⏳ |
-| 9 | Score fusion | |
+| 8 | ONNX export + inference engine: parity-tested, checksummed, batch inference, rules-only fallback | ✅ |
+| 9 | Score fusion: rules + three models → one score and severity | ⏳ |
 | 10–11 | Async 4-stage pipeline, log tailer with rotation handling | |
 | 12–14 | Postgres + FastAPI, WebSocket live alerts, dashboard | |
 | 15–16 | Docker Compose, attack simulator, retraining loop | |
@@ -71,11 +73,14 @@ cd backend
 python3 -m venv .venv
 .venv/bin/pip install -e . --group dev
 
-.venv/bin/pytest -v                                              # 266 tests
+.venv/bin/pytest -v                                              # 281 tests
 .venv/bin/python -m app scan ../data/sample-logs/sample-access.log
 .venv/bin/python -m app features ../data/sample-logs/sample-access.log --line 15
 .venv/bin/python -m ml.build_dataset                             # ~35 s → data/generated/
 .venv/bin/python -m ml.train                                     # ~20 s → backend/models/
+.venv/bin/python -m ml.export                                    # ONNX + parity check
+.venv/bin/python -m ml.benchmark                                 # speed by batch size
+.venv/bin/python -m app features ../data/sample-logs/sample-access.log --line 15 --models models
 ```
 
 Output of `scan` on the bundled sample log:
@@ -128,6 +133,10 @@ These numbers come from **synthetic** traffic and are optimistic: the simulator 
 - **No number is chosen on the test set.** Validation is split off by whole session (rows from one session share window features, so a row-level split leaks). The forest's threshold maximises validation F1; the autoencoder's and isolation forest's are the 99.5th percentile of normal validation traffic, accepting ~0.5% false alarms by design. The robust scaler (median/IQR) is fitted on training rows only.
 - **A quality gate, and a record of every run.** Training exits non-zero unless the forest reaches F1 ≥ 0.80, PR-AUC ≥ 0.85 and stealth recall ≥ 0.80 on the test set; every run appends its parameters and metrics to `runs.jsonl`, and artefacts carry the feature-layout fingerprint.
 
+- **Production runs models without the training stack.** The three models are exported to ONNX and run with onnxruntime (85 MB) instead of PyTorch (634 MB) and scikit-learn. Parity tests show the exported scores match the originals to within 0.000001, and a test runs the engine in a Python process where PyTorch and scikit-learn can't even be imported.
+- **A model problem can't take detection down.** Missing runtime, missing or tampered files (SHA-256 checksums), a stale feature layout, or models that failed the quality gate: the engine refuses to load, says why, and the service keeps detecting with rules alone.
+- **Batching, measured.** Scoring one request per call costs 1.1 ms (about 900 requests per second); batches of 50 cost 42 µs per request, 26× cheaper.
+- **Checked against data the simulator didn't write.** On the hand-labelled sample, the random forest catches 20 of 21 attacks with no false alarms, but the autoencoder flags 4 of 11 normal requests, against 0.45% on simulated traffic. That's distribution shift, documented as the main open problem.
 - **Tests first.** A hand-labelled log (`data/sample-logs/labels.csv`) is the ground truth every detector is scored against.
 - **The parser never raises.** Logs contain attacker-controlled bytes, so bad lines return `None` instead of crashing a 24/7 pipeline.
 - **Measured before optimising.** A split-based "fast path" was benchmarked at only ~10% faster than the regex (`strptime` takes ~90% of parse time), so it was removed.
@@ -162,6 +171,7 @@ backend/
     core/features/encoder.py     features -> 61-number model input
     core/detection/rules.py      signature + behaviour rules
     core/detection/severity.py   LOW / MEDIUM / HIGH
+    core/detection/inference.py  ONNX inference engine, rules-only fallback
     __main__.py                  CLI: `scan` and `features` commands
   ml/
     payloads.py                  attack payloads, split train / test
@@ -173,8 +183,11 @@ backend/
     autoencoder.py               PyTorch autoencoder, early stopping
     metrics.py                   precision, recall, F1, PR-AUC, thresholds
     train.py                     train, evaluate, quality gate, save artefacts
+    export.py                    ONNX export, checksummed manifest, parity check
+    benchmark.py                 inference speed by batch size
   tests/
 data/sample-logs/                hand-labelled sample traffic
+docs/                            build log: what was built in each step, and why
 ```
 
 ---
