@@ -1,0 +1,69 @@
+# Build log: how this project was built, and why
+
+This folder documents every step of the project: **what** was built, **why** it was built that way (including the alternatives I rejected), **how** it works, how it's tested, what the measurements showed, and what's still weak.
+
+The project reads nginx access logs and decides, request by request, whether the traffic is an attack. It combines hand-written rules, which work from day 0, with three machine-learning models that learn what normal traffic looks like.
+
+## The pipeline so far
+
+```
+access.log line
+   │
+   ▼
+1  Parser ─────────────── one line → typed record; never crashes on hostile input
+   │
+   ├──▶ 3  Request features ─── 29 measurements of this request alone
+   ├──▶ 4  IP behaviour ─────── 13 measurements of this IP's last 1–10 minutes (Redis)
+   │
+   ├──▶ 2  Rules ────────────── signatures + behaviour rules → score + severity
+   │
+   ▼
+5  Encoder ────────────── 42 named features → 61 numbers + layout fingerprint
+   │
+   ▼
+8  Inference engine ──── 3 ONNX models → 3 scores (or "rules only" if unavailable)
+   │
+   ▼
+   (9  score fusion, 10+ live pipeline, API, dashboard: planned)
+
+Training side:  6 simulated traffic → labelled datasets   7 training + quality gate
+```
+
+## Steps
+
+| Step | Page | One-line summary |
+|---|---|---|
+| 0 | [Setup and ground truth](00-setup-and-sample-data.md) | A hand-labelled log that every detector is tested against |
+| 1 | [Log parser](01-log-parser.md) | Turns lines into records and never raises on hostile bytes |
+| 2 | [Rule engine](02-rule-engine.md) | Decode first, then match; explainable scores from day 0 |
+| 3 | [Request features](03-request-features.md) | 29 measurements per request: structure, encoding, client |
+| 4 | [IP behaviour](04-ip-behaviour.md) | Sliding windows in Redis sorted sets catch brute force and scanning |
+| 5 | [Feature encoding](05-feature-encoding.md) | The contract between features and models, with a fingerprint |
+| 6 | [Training data](06-training-data.md) | Simulated sessions replayed through the real pipeline |
+| 7 | [Training the models](07-training-models.md) | Three models, leak-free evaluation, and catching shortcut learning |
+| 8 | [ONNX and inference](08-onnx-inference.md) | Production runs the models without PyTorch, and degrades safely |
+
+## Principles that run through every step
+
+- **Tests first.** Each step starts with failing tests that describe the behaviour, then the code that makes them pass. 281 tests at Step 8.
+- **Hostile input is the normal case.** Attackers control the URL, User-Agent and Referer. Nothing that reads them may crash, loop forever, or grow without bound.
+- **Measure before deciding.** A parser "fast path" was deleted after benchmarking showed a ~10% gain; batching was adopted after measuring a 26× gain.
+- **Distrust good numbers.** An F1 of 0.999 was investigated, not celebrated, and turned out to be shortcut learning (Step 7).
+- **One code path for training and production.** Training features are produced by the same parser, extractor, aggregator and encoder that score live traffic.
+- **Fail safe.** If the models can't be used, detection continues on rules alone, with a logged reason.
+
+## Reproduce everything
+
+```bash
+cd backend
+python3 -m venv .venv
+.venv/bin/pip install -e . --group dev
+
+.venv/bin/pytest                         # 281 tests
+.venv/bin/python -m ml.build_dataset     # ~35 s: simulated logs → data/generated/
+.venv/bin/python -m ml.train             # ~20 s: train, evaluate, quality gate → backend/models/
+.venv/bin/python -m ml.export            # ONNX export + parity check
+.venv/bin/python -m ml.benchmark         # inference speed by batch size
+.venv/bin/python -m app scan ../data/sample-logs/sample-access.log
+.venv/bin/python -m app features ../data/sample-logs/sample-access.log --line 15 --models models
+```
