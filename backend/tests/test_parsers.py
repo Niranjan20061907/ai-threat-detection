@@ -121,9 +121,65 @@ def test_rejects_bad_input_with_none(line):
 # ---- the whole labelled sample file from Step 0 -----------------------------
 
 def test_sample_log_against_labels(labelled_lines):
-    for l in labelled_lines:
-        result = parse_line(l.text)
-        if l.label == "malformed":
-            assert result is None, f"line {l.line_no} should be rejected"
+    for sample in labelled_lines:
+        result = parse_line(sample.text)
+        if sample.label == "malformed":
+            assert result is None, f"line {sample.line_no} should be rejected"
         else:
-            assert result is not None, f"line {l.line_no} failed: {l.text}"
+            assert result is not None, f"line {sample.line_no} failed: {sample.text}"
+
+
+# ---- hostile sizes: cap what an attacker controls (Step 9) ------------------
+
+from app.core.ingestion.parsers import MAX_FIELD_LENGTH, MAX_RAW_LINE_LENGTH  # noqa: E402
+
+
+def _line(uri: str = "/a", ua: str = "Mozilla/5.0", referer: str = "-") -> str:
+    return (f'198.51.100.7 - - [01/Dec/2026:10:00:00 +0000] "GET {uri} HTTP/1.1" '
+            f'200 10 "{referer}" "{ua}"')
+
+
+def test_normal_line_is_not_marked_truncated():
+    assert parse_line(NORMAL).truncated is False
+
+
+@pytest.mark.parametrize("field", ["path", "query_string", "user_agent", "referer"])
+def test_oversized_fields_are_cut_and_marked(field):
+    huge = "A" * (MAX_FIELD_LENGTH * 50)
+    line = {
+        "path": _line(uri="/" + huge),
+        "query_string": _line(uri="/a?q=" + huge),
+        "user_agent": _line(ua=huge),
+        "referer": _line(referer="https://x/" + huge),
+    }[field]
+    entry = parse_line(line)
+    assert entry is not None, "an oversized request is still a request: never drop it"
+    assert entry.truncated is True
+    assert len(getattr(entry, field)) == MAX_FIELD_LENGTH
+
+
+def test_field_exactly_at_the_limit_is_kept_whole():
+    ua = "A" * MAX_FIELD_LENGTH
+    entry = parse_line(_line(ua=ua))
+    assert entry.user_agent == ua
+    assert entry.truncated is False
+
+
+def test_raw_line_evidence_is_capped():
+    entry = parse_line(_line(ua="A" * (MAX_RAW_LINE_LENGTH * 10)))
+    assert len(entry.raw_line) <= MAX_RAW_LINE_LENGTH
+
+
+def test_huge_line_is_cheap():
+    # Before the cap, a 4 MB line cost ~0.8 s in rules + features.
+    import time
+
+    from app.core.detection.rules import RuleEngine
+    from app.core.features.extractor import extract_request_features
+
+    line = _line(uri="/a?q=" + "%27" * 1_000_000, ua="A" * 1_000_000)
+    start = time.perf_counter()
+    entry = parse_line(line)
+    RuleEngine().score(entry)
+    extract_request_features(entry)
+    assert time.perf_counter() - start < 0.1

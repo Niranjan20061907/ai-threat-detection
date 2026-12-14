@@ -10,6 +10,11 @@ Design rules:
     str.split() version: it was only ~10% faster at finding fields, and
     strptime() takes ~90% of the total time anyway, so it wasn't worth
     having two code paths.
+  * Bound what an attacker controls. Path, query, referer and User-Agent are
+    cut to MAX_FIELD_LENGTH and the entry is marked `truncated`. A 4 MB line
+    used to cost ~0.8 s in rules and features; capped, it costs ~1 ms.
+    Truncated requests are never dropped: padding a request past what a
+    detector inspects is a known evasion, so the rule engine flags them.
 """
 
 import re
@@ -31,7 +36,8 @@ class ParsedLogEntry:
     response_size: int  # 0 when nginx logged "-"
     referer: str  # "" when nginx logged "-"
     user_agent: str
-    raw_line: str  # original evidence, kept for analysts
+    raw_line: str  # original evidence, kept for analysts (capped)
+    truncated: bool = False  # True if any field was cut to MAX_FIELD_LENGTH
 
 
 # The user-agent is matched greedily (.*) up to the LAST quote on the line,
@@ -46,6 +52,17 @@ _LINE_RE = re.compile(
 )
 _TIME_FORMAT = "%d/%b/%Y:%H:%M:%S %z"  # 01/Dec/2026:10:00:09 +0000
 _METHOD_RE = re.compile(r"[A-Z]{1,16}")
+
+# 8 KB: nginx's default buffer for a request line or one header
+# (large_client_header_buffers 4 8k). Legitimate traffic stays far below it.
+MAX_FIELD_LENGTH = 8192
+MAX_RAW_LINE_LENGTH = 4 * MAX_FIELD_LENGTH
+
+
+def _cap(value: str) -> tuple[str, bool]:
+    if len(value) <= MAX_FIELD_LENGTH:
+        return value, False
+    return value[:MAX_FIELD_LENGTH], True
 
 
 def parse_line(line: str) -> ParsedLogEntry | None:
@@ -63,6 +80,11 @@ def parse_line(line: str) -> ParsedLogEntry | None:
         return None  # binary junk, TLS handshake, or a broken request line
 
     path, _, query_string = uri.partition("?")
+    referer = "" if m["referer"] == "-" else m["referer"]
+    path, cut_path = _cap(path)
+    query_string, cut_query = _cap(query_string)
+    referer, cut_referer = _cap(referer)
+    user_agent, cut_ua = _cap(m["ua"])
 
     try:
         timestamp = datetime.strptime(m["time"], _TIME_FORMAT)
@@ -80,7 +102,8 @@ def parse_line(line: str) -> ParsedLogEntry | None:
         protocol=protocol,
         status_code=status_code,
         response_size=response_size,
-        referer="" if m["referer"] == "-" else m["referer"],
-        user_agent=m["ua"],
-        raw_line=line,
+        referer=referer,
+        user_agent=user_agent,
+        raw_line=line[:MAX_RAW_LINE_LENGTH],
+        truncated=cut_path or cut_query or cut_referer or cut_ua,
     )
