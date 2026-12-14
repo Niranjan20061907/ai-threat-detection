@@ -22,7 +22,7 @@ import pytest
 import torch
 
 from app.core.detection.inference import InferenceEngine, load_engine
-from app.core.features.encoder import ENCODED_FEATURE_NAMES
+from app.core.features.encoder import ENCODED_FEATURE_NAMES, RULE_DERIVED_FEATURES
 from ml.autoencoder import Autoencoder, reconstruction_error
 from ml.build_dataset import main as build_main
 from ml.data import load_split
@@ -60,8 +60,10 @@ def native(trained, raw_rows):
     ae = Autoencoder(config["n_features"], tuple(config["hidden"]), config["bottleneck"],
                      config["dropout"])
     ae.load_state_dict(checkpoint["state_dict"])
+    rf_inputs = json.loads((models / "metrics.json").read_text())["model_inputs"]["random_forest"]
+    rf_X = X[:, [ENCODED_FEATURE_NAMES.index(n) for n in rf_inputs]]
     return {
-        "random_forest": joblib.load(models / "random_forest.joblib").predict_proba(X)[:, 1],
+        "random_forest": joblib.load(models / "random_forest.joblib").predict_proba(rf_X)[:, 1],
         "isolation_forest": isolation_score(joblib.load(models / "isolation_forest.joblib"), X),
         "autoencoder": reconstruction_error(ae.eval(), X),
     }
@@ -178,6 +180,33 @@ def test_models_that_failed_the_quality_gate_are_refused(trained, tmp_path):
     engine, reason = load_engine(folder)     # require_gate defaults to True
     assert engine is None and "gate" in reason
     # ...unless explicitly allowed, e.g. for experiments
+    engine, _ = load_engine(folder, require_gate=False)
+    assert engine is not None
+
+
+def test_manifest_says_which_columns_each_model_reads(trained):
+    manifest = json.loads((trained / "models" / "manifest.json").read_text())
+    rf_inputs = manifest["models"]["random_forest"]["inputs"]
+    assert not set(RULE_DERIVED_FEATURES) & set(rf_inputs)
+    assert manifest["models"]["autoencoder"]["inputs"] == list(ENCODED_FEATURE_NAMES)
+
+
+def test_unknown_model_input_is_refused(trained, tmp_path):
+    folder = _copy(trained, tmp_path)
+    manifest = json.loads((folder / "manifest.json").read_text())
+    manifest["models"]["random_forest"]["inputs"][0] = "no_such_column"
+    (folder / "manifest.json").write_text(json.dumps(manifest))
+    engine, reason = load_engine(folder, require_gate=False)
+    assert engine is None and "no_such_column" in reason
+
+
+def test_manifest_without_inputs_means_all_columns(trained, tmp_path):
+    # Manifests exported before Step 9 have no "inputs": every model read all
+    # 61 columns, and they must keep loading.
+    folder = _copy(trained, tmp_path)
+    manifest = json.loads((folder / "manifest.json").read_text())
+    del manifest["models"]["autoencoder"]["inputs"]
+    (folder / "manifest.json").write_text(json.dumps(manifest))
     engine, _ = load_engine(folder, require_gate=False)
     assert engine is not None
 

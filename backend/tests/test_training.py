@@ -10,10 +10,11 @@ don't mean what they claim, and artefacts saved for a different layout.
 
 import json
 
+import joblib
 import numpy as np
 import pytest
 
-from app.core.features.encoder import ENCODED_FEATURE_NAMES
+from app.core.features.encoder import ENCODED_FEATURE_NAMES, RULE_DERIVED_FEATURES
 from ml.autoencoder import reconstruction_error, train_autoencoder
 from ml.build_dataset import main as build_main
 from ml.data import group_split, load_split
@@ -173,6 +174,21 @@ def test_train_command_saves_artefacts_and_a_run_record(data_dir, tmp_path, caps
 
     printed = capsys.readouterr().out
     assert "PR-AUC" in printed and "gate" in printed.lower()
+
+
+def test_forest_is_trained_without_the_rules_own_answers(data_dir, tmp_path):
+    # Step 9's ablation: the forest was better and more stable without the
+    # rule-derived columns, the autoencoder worse. So only the forest drops them.
+    out = tmp_path / "m"
+    train_main(["--data", str(data_dir), "--out", str(out), "--epochs", "2", "--trees", "10"])
+    inputs = json.loads((out / "metrics.json").read_text())["model_inputs"]
+    assert not set(RULE_DERIVED_FEATURES) & set(inputs["random_forest"])
+    assert inputs["random_forest"] == [n for n in ENCODED_FEATURE_NAMES
+                                       if n not in RULE_DERIVED_FEATURES]
+    assert inputs["autoencoder"] == list(ENCODED_FEATURE_NAMES)
+    assert inputs["isolation_forest"] == list(ENCODED_FEATURE_NAMES)
+    rf = joblib.load(out / "random_forest.joblib")
+    assert rf.n_features_in_ == len(ENCODED_FEATURE_NAMES) - len(RULE_DERIVED_FEATURES)
 
 
 def test_autoencoder_threshold_matches_its_definition(data_dir, tmp_path):

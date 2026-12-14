@@ -32,7 +32,11 @@ import joblib
 import numpy as np
 import torch
 
-from app.core.features.encoder import ENCODED_FEATURE_NAMES, SCHEMA_FINGERPRINT
+from app.core.features.encoder import (
+    ENCODED_FEATURE_NAMES,
+    RULE_DERIVED_FEATURES,
+    SCHEMA_FINGERPRINT,
+)
 from ml.autoencoder import reconstruction_error, train_autoencoder
 from ml.data import Split, group_split, load_split
 from ml.forests import isolation_score, train_isolation_forest, train_random_forest
@@ -51,6 +55,15 @@ NOVELTY_PERCENTILE = 99.5
 GATE = {"min_f1": 0.80, "min_pr_auc": 0.85, "min_stealth_recall": 0.80}
 
 MODELS = ("random_forest", "isolation_forest", "autoencoder")
+
+# Which encoded columns each model reads (all of them unless listed here).
+# Saved with the models and carried into the ONNX manifest.
+MODEL_INPUTS: dict[str, list[str]] = {
+    "random_forest": [n for n in ENCODED_FEATURE_NAMES if n not in RULE_DERIVED_FEATURES],
+    "isolation_forest": list(ENCODED_FEATURE_NAMES),
+    "autoencoder": list(ENCODED_FEATURE_NAMES),
+}
+_RF_COLUMNS = [ENCODED_FEATURE_NAMES.index(n) for n in MODEL_INPUTS["random_forest"]]
 
 
 def _report(split: Split, scores: np.ndarray, threshold: float) -> dict:
@@ -111,7 +124,7 @@ def main(argv: list[str] | None = None) -> int:
     normal_tr, normal_va = X_tr[y_tr == 0], X_va[val.y == 0]
 
     print("training random forest ...")
-    rf = train_random_forest(X_tr, y_tr, args.seed, args.trees)
+    rf = train_random_forest(X_tr[:, _RF_COLUMNS], y_tr, args.seed, args.trees)
     print("training isolation forest (normal traffic only) ...")
     iso = train_isolation_forest(normal_tr, args.seed, args.trees)
     print("training autoencoder (normal traffic only) ...")
@@ -120,7 +133,7 @@ def main(argv: list[str] | None = None) -> int:
           f"val loss {min(history['val_loss']):.4f}")
 
     score = {
-        "random_forest": lambda X: rf.predict_proba(X)[:, 1],
+        "random_forest": lambda X: rf.predict_proba(X[:, _RF_COLUMNS])[:, 1],
         "isolation_forest": lambda X: isolation_score(iso, X),
         "autoencoder": lambda X: reconstruction_error(ae, X),
     }
@@ -154,7 +167,8 @@ def main(argv: list[str] | None = None) -> int:
                        and rf_test["pr_auc"] >= GATE["min_pr_auc"]
                        and rf_test["stealth_recall"] >= GATE["min_stealth_recall"])}
 
-    importance = sorted(zip(ENCODED_FEATURE_NAMES, rf.feature_importances_.tolist()),
+    importance = sorted(zip(MODEL_INPUTS["random_forest"], rf.feature_importances_.tolist(),
+                            strict=True),
                         key=lambda item: -item[1])[:10]
 
     # ---- save -----------------------------------------------------------------------
@@ -168,6 +182,7 @@ def main(argv: list[str] | None = None) -> int:
         "trained_at": datetime.now(UTC).isoformat(timespec="seconds"),
         "schema_fingerprint": SCHEMA_FINGERPRINT,
         "feature_names": list(ENCODED_FEATURE_NAMES),
+        "model_inputs": MODEL_INPUTS,
         "params": params,
         "rows": {"train": len(tr), "validation": len(va), "test": len(test.y),
                  "train_categories": dict(Counter(map(str, train.categories[tr])))},

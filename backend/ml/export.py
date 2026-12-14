@@ -112,20 +112,25 @@ def export_models(model_dir: Path) -> dict:
     metrics = json.loads((model_dir / "metrics.json").read_text())
     thresholds = json.loads((model_dir / "thresholds.json").read_text())
     scaler = json.loads((model_dir / "scaler.json").read_text())
-    n = len(metrics["feature_names"])
+    names = metrics["feature_names"]
+    # Saved since Step 9; older training runs fed every model every column.
+    inputs = metrics.get("model_inputs") or {m: names for m in
+                                             ("random_forest", "isolation_forest", "autoencoder")}
 
     rf = joblib.load(model_dir / "random_forest.joblib")
     iso = joblib.load(model_dir / "isolation_forest.joblib")
     ae = load_autoencoder(model_dir / "autoencoder.pt")
 
     _export_autoencoder(ae, model_dir / "autoencoder.onnx")
-    _export_sklearn(rf, n, model_dir / "random_forest.onnx", zipmap=True)
-    _export_sklearn(iso, n, model_dir / "isolation_forest.onnx", zipmap=False)
+    _export_sklearn(rf, len(inputs["random_forest"]), model_dir / "random_forest.onnx",
+                    zipmap=True)
+    _export_sklearn(iso, len(inputs["isolation_forest"]), model_dir / "isolation_forest.onnx",
+                    zipmap=False)
 
     def entry(name: str, **extra: object) -> dict:
         file = model_dir / f"{name}.onnx"
         return {"file": file.name, "sha256": _sha256(file),
-                "threshold": thresholds[name]["value"], **extra}
+                "threshold": thresholds[name]["value"], "inputs": inputs[name], **extra}
 
     manifest = {
         "exported_at": datetime.now(UTC).isoformat(timespec="seconds"),
@@ -153,8 +158,13 @@ def native_scores(model_dir: Path, raw_rows: np.ndarray) -> dict[str, np.ndarray
     """Scores from the original PyTorch / scikit-learn models, for parity checks."""
     X = RobustScaler.from_dict(json.loads((model_dir / "scaler.json").read_text())).transform(
         raw_rows)
+    metrics = json.loads((model_dir / "metrics.json").read_text())
+    names = metrics["feature_names"]
+    rf_inputs = metrics.get("model_inputs", {}).get("random_forest", names)
+    rf_columns = [names.index(n) for n in rf_inputs]
+    rf = joblib.load(model_dir / "random_forest.joblib")
     return {
-        "random_forest": joblib.load(model_dir / "random_forest.joblib").predict_proba(X)[:, 1],
+        "random_forest": rf.predict_proba(X[:, rf_columns])[:, 1],
         "isolation_forest": isolation_score(joblib.load(model_dir / "isolation_forest.joblib"), X),
         "autoencoder": reconstruction_error(load_autoencoder(model_dir / "autoencoder.pt"), X),
     }

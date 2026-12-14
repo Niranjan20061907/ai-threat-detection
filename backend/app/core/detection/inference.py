@@ -56,10 +56,13 @@ class InferenceEngine:
         self._center = np.asarray(manifest["scaler"]["center"], dtype=np.float64)
         self._scale = np.asarray(manifest["scaler"]["scale"], dtype=np.float64)
         self.thresholds = {n: float(manifest["models"][n]["threshold"]) for n in MODEL_NAMES}
+        # Column positions each model reads; load_engine has checked the names.
+        self._columns = {n: _input_columns(manifest["models"][n]) for n in MODEL_NAMES}
 
     def _run(self, name: str, X: "np.ndarray") -> "np.ndarray":
         entry = self._manifest["models"][name]
-        out = self._sessions[name].run([entry["output"]], {self._input: X})[0]
+        out = self._sessions[name].run([entry["output"]],
+                                       {self._input: X[:, self._columns[name]]})[0]
         return out[:, entry["column"]] if "column" in entry else out.reshape(-1)
 
     def predict(self, rows: "np.ndarray") -> ModelScores:
@@ -83,6 +86,12 @@ class InferenceEngine:
 
 def _sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _input_columns(entry: dict) -> list[int]:
+    """Positions of a model's input columns. No "inputs" (before Step 9) = all."""
+    names = entry.get("inputs", ENCODED_FEATURE_NAMES)
+    return [ENCODED_FEATURE_NAMES.index(n) for n in names]
 
 
 def load_engine(model_dir: Path | str,
@@ -114,6 +123,9 @@ def load_engine(model_dir: Path | str,
         entry = manifest.get("models", {}).get(name)
         if entry is None:
             return None, f"manifest has no {name}"
+        unknown = set(entry.get("inputs", ())) - set(ENCODED_FEATURE_NAMES)
+        if unknown:
+            return None, f"{name} reads unknown columns {sorted(unknown)}"
         path = model_dir / entry["file"]
         if not path.is_file():
             return None, f"missing model file {path.name}"
