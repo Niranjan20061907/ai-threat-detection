@@ -206,3 +206,45 @@ def test_stealth_attackers_browse_normally_between_payloads(train_records):
     assert {r.label for r in rows} == {"normal", "attack"}
     assert all(r.label == "attack" for r in rows if r.note.endswith("(stealth)"))
     assert all(parse_line(r.line).status_code < 400 for r in rows if r.label == "normal")
+
+
+# ---- attack types added in Step 9 ----------------------------------------------
+
+NEW_FAMILIES = ("open_redirect", "crlf", "file_inclusion")
+
+
+def _caught_at_target(family: str, payload: str) -> bool:
+    from ml.traffic import TARGETS
+    engine = RuleEngine()
+    for path, param in TARGETS[family]:
+        line = (f'1.2.3.4 - - [01/Dec/2026:10:00:00 +0000] '
+                f'"GET {path}?{param}={quote(payload, safe="")} HTTP/1.1" 200 1 "-" "Mozilla/5.0"')
+        if not engine.score(parse_line(line)).matches:
+            return False
+    return True
+
+
+@pytest.mark.parametrize("family", NEW_FAMILIES)
+def test_new_family_is_simulated(family, train_records):
+    assert family in ATTACK_CATEGORIES and family in INJECTION_FAMILIES
+    assert any(r.category == family and r.label == "attack" for r in train_records)
+
+
+@pytest.mark.parametrize("family", NEW_FAMILIES)
+def test_new_family_has_known_payloads_and_evasions(family):
+    # Training payloads are the textbook forms the rules know; the test pool
+    # must also hold forms they don't, or it only re-measures the rules.
+    assert all(_caught_at_target(family, p) for p in pool(family, "train"))
+    assert not all(_caught_at_target(family, p) for p in pool(family, "test"))
+
+
+def test_internal_redirects_are_normal_and_unflagged(train_records):
+    # Hard negative for open redirect: a login link that returns to our own page.
+    engine = RuleEngine()
+    internal = [r for r in train_records if r.category == "browse" and "/login?next=" in r.line]
+    assert internal and all(r.label == "normal" for r in internal)
+    assert all("next=%2F" in r.line and "next=%2F%2F" not in r.line for r in internal)
+    # Only the open-redirect rule is judged here. DOUBLE_ENCODING (LOW) does
+    # fire on some: a return URL that contains %27 is nested as %2527.
+    assert not any("OPEN_REDIRECT" in {m.rule for m in engine.score(parse_line(r.line)).matches}
+                   for r in internal)

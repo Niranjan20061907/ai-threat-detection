@@ -197,4 +197,6 @@ def test_autoencoder_threshold_matches_its_definition(data_dir, tmp_path):
     train_main(["--data", str(data_dir), "--out", str(out), "--epochs", "5", "--trees", "20"])
     t = json.loads((out / "thresholds.json").read_text())
     assert t["autoencoder"]["percentile"] == 99.5
-    assert 0.003 <= t["autoencoder"]["val_normal_above"] <= 0.007
+    # With ~400 normal validation rows here one row is ~0.25%, and >= counts
+    # the row AT the threshold too, so allow about one row either side.
+    assert 0.002 <= t["autoencoder"]["val_normal_above"] <= 0.008

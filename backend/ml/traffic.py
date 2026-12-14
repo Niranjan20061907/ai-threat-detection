@@ -40,7 +40,8 @@ from ml.payloads import pool
 
 NORMAL_CATEGORIES: tuple[str, ...] = ("browse", "api", "crawler", "monitor", "recon")
 ATTACK_CATEGORIES: tuple[str, ...] = ("sqli", "xss", "traversal", "cmdi", "ssrf",
-                                      "log4shell", "scanner", "bruteforce")
+                                      "log4shell", "open_redirect", "crlf", "file_inclusion",
+                                      "scanner", "bruteforce")
 
 # Simulated week: Monday 2 Nov 2026, so every weekday and hour appears for
 # both normal and attack traffic (time alone must not give the label away).
@@ -195,6 +196,10 @@ def _browse(s: _Session) -> None:
         previous = SITE + page
         if s.rng.random() < 0.08:                 # logs in (maybe mistypes once)
             s.wait(s.rng.uniform(5, 20))
+            if s.rng.random() < 0.5:              # sent to login, then back to this page
+                s.hit("GET", f"/login?next={quote(page, safe='')}", 200,
+                      s.rng.randint(3_000, 6_000), referer=SITE + page)
+                s.wait(s.rng.uniform(4, 15))
             if s.rng.random() < 0.2:
                 s.hit("POST", "/login", 401, s.rng.randint(100, 300), referer=SITE + "/login")
                 s.wait(s.rng.uniform(4, 15))
@@ -249,6 +254,10 @@ TARGETS = {
     "traversal": (("/download", "file"), ("/static", "path"), ("/view", "template")),
     "cmdi": (("/tools/ping", "host"), ("/api/v1/convert", "filename")),
     "ssrf": (("/fetch", "url"), ("/api/v1/webhook", "callback"), ("/image", "src")),
+    "open_redirect": (("/login", "next"), ("/logout", "redirect"),
+                      ("/oauth/callback", "return_to")),
+    "crlf": (("/redirect", "url"), ("/set-language", "lang")),
+    "file_inclusion": (("/view", "page"), ("/index.php", "include"), ("/help", "topic")),
 }
 
 
@@ -371,10 +380,12 @@ def _bruteforce(s: _Session, split: str) -> None:
 # Share of SESSIONS (not lines). Scanners and monitors produce many lines
 # per session; browsing produces few.
 _MIX: tuple[tuple[str, str, float], ...] = (
-    ("normal", "browse", 0.62), ("normal", "api", 0.10), ("normal", "crawler", 0.03),
+    ("normal", "browse", 0.56), ("normal", "api", 0.10), ("normal", "crawler", 0.03),
     ("normal", "monitor", 0.01),
     ("attack", "sqli", 0.04), ("attack", "xss", 0.03), ("attack", "traversal", 0.03),
     ("attack", "cmdi", 0.02), ("attack", "ssrf", 0.02), ("attack", "log4shell", 0.03),
+    ("attack", "open_redirect", 0.02), ("attack", "crlf", 0.02),
+    ("attack", "file_inclusion", 0.02),
     ("attack", "scanner", 0.03), ("attack", "bruteforce", 0.04),
 )
 
