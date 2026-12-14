@@ -8,8 +8,6 @@ important limit of real-time detection.
 
 from datetime import UTC, datetime, timedelta
 
-import pytest
-
 from app.core.detection.rules import RuleEngine
 from app.core.detection.severity import Severity
 from app.core.features.aggregator import WindowAggregator
@@ -21,12 +19,12 @@ async def score_sample(labelled_lines):
     aggregator = WindowAggregator(InMemoryEventStore())
     engine = RuleEngine()
     results = {}
-    for l in labelled_lines:
-        entry = parse_line(l.text)
+    for sample in labelled_lines:
+        entry = parse_line(sample.text)
         if entry is None:
             continue
         behaviour = await aggregator.observe(entry)
-        results[l.line_no] = (l, engine.score(entry, behaviour=behaviour))
+        results[sample.line_no] = (sample, engine.score(entry, behaviour=behaviour))
     return results
 
 
@@ -56,8 +54,8 @@ async def test_brute_force_detection_timeline(labelled_lines):
 async def test_no_false_positives_on_normal_traffic(labelled_lines):
     # Includes line 6: a single 404 on /favicon.ico. That IP's error rate is
     # 100% (1 of 1), so a naive "error rate > 50%" rule would fire on it.
-    for line, (l, result) in (await score_sample(labelled_lines)).items():
-        if l.label == "normal":
+    for line, (sample, result) in (await score_sample(labelled_lines)).items():
+        if sample.label == "normal":
             assert result.matches == (), f"false positive on line {line}"
 
 

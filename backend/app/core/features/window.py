@@ -17,6 +17,7 @@ log file then gives exactly the same features as live traffic did.
 import hashlib
 from collections import Counter
 from dataclasses import dataclass, fields
+from itertools import pairwise
 from statistics import mean, pstdev
 
 from app.core.features.stats import shannon_entropy
@@ -119,7 +120,7 @@ def compute_window_features(events: list[Event], now: float) -> WindowFeatures:
     path_counts = Counter(e.path_hash for e in w5)
 
     timestamps = sorted(e.ts for e in w10)
-    gaps_ms = [(b - a) * 1000 for a, b in zip(timestamps, timestamps[1:])]
+    gaps_ms = [(b - a) * 1000 for a, b in pairwise(timestamps)]
 
     return WindowFeatures(
         req_count_1m=len(w1),

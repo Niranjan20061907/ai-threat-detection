@@ -25,7 +25,8 @@ class Split:
     categories: np.ndarray    # (rows,) str
     sessions: np.ndarray      # (rows,) int
     rule_flagged: np.ndarray  # (rows,) bool
-    stealth: np.ndarray       # (rows,) bool: payload from an attacker who otherwise browses normally
+    # (rows,) bool: a payload from an attacker who otherwise browses normally
+    stealth: np.ndarray
 
 
 def load_split(folder: Path) -> Split:

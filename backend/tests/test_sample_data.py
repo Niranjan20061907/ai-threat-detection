@@ -20,11 +20,11 @@ def test_every_line_has_exactly_one_label(sample_log_path):
 
 
 def test_labels_use_known_values(labelled_lines):
-    assert {l.label for l in labelled_lines} <= {"normal", "attack", "malformed"}
+    assert {sample.label for sample in labelled_lines} <= {"normal", "attack", "malformed"}
 
 
 def test_dataset_has_a_useful_mix(labelled_lines):
-    counts = Counter(l.label for l in labelled_lines)
+    counts = Counter(sample.label for sample in labelled_lines)
     assert counts["normal"] >= 10
     assert counts["attack"] >= 10
     assert counts["malformed"] >= 1
@@ -33,6 +33,6 @@ def test_dataset_has_a_useful_mix(labelled_lines):
 def test_well_formed_lines_have_three_quoted_fields(labelled_lines):
     # The combined format has exactly 3 quoted fields (request, referer, UA),
     # so splitting on '"' gives 7 parts. Catches typos in the hand-written log.
-    for l in labelled_lines:
-        if l.label != "malformed":
-            assert len(l.text.split('"')) == 7, f"line {l.line_no}: {l.text}"
+    for sample in labelled_lines:
+        if sample.label != "malformed":
+            assert len(sample.text.split('"')) == 7, f"line {sample.line_no}: {sample.text}"

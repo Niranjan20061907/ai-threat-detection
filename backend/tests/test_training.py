@@ -65,7 +65,7 @@ def test_group_split_keeps_sessions_whole(train):
 
 def test_group_split_is_roughly_stratified(train):
     tr, va = group_split(train.y, train.sessions, val_fraction=0.2, seed=0)
-    attack_sessions = {s for s, y in zip(train.sessions, train.y) if y}
+    attack_sessions = {s for s, y in zip(train.sessions, train.y, strict=True) if y}
     def share(idx):
         sessions = set(train.sessions[idx])
         return len(sessions & attack_sessions) / len(sessions)

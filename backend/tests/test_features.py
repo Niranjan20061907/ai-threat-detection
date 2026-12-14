@@ -208,20 +208,20 @@ def test_feature_names_match_fields():
 @pytest.fixture(scope="module")
 def sample_features(labelled_lines):
     out = {"attack": [], "normal": []}
-    for l in labelled_lines:
-        entry = parse_line(l.text)
-        if entry is not None and l.label in out:
-            out[l.label].append((l, extract_request_features(entry)))
+    for sample in labelled_lines:
+        entry = parse_line(sample.text)
+        if entry is not None and sample.label in out:
+            out[sample.label].append((sample, extract_request_features(entry)))
     return out
 
 
 def test_every_sample_line_gives_finite_numbers(sample_features):
     for group in sample_features.values():
-        for l, f in group:
+        for sample, f in group:
             for name in FEATURE_NAMES:
                 value = getattr(f, name)
                 if isinstance(value, float):
-                    assert math.isfinite(value), f"line {l.line_no}: {name}={value}"
+                    assert math.isfinite(value), f"line {sample.line_no}: {name}={value}"
 
 
 @pytest.mark.parametrize("feature", [
@@ -230,8 +230,8 @@ def test_every_sample_line_gives_finite_numbers(sample_features):
 ])
 def test_feature_is_higher_for_attacks(sample_features, feature):
     # Only the URL-based attacks: scanner/brute-force lines have clean URLs.
-    url_attacks = [f for l, f in sample_features["attack"]
-                   if l.category not in ("scanner", "brute_force", "log4shell")]
+    url_attacks = [f for sample, f in sample_features["attack"]
+                   if sample.category not in ("scanner", "brute_force", "log4shell")]
     normal = [f for _, f in sample_features["normal"]]
     assert mean(getattr(f, feature) for f in url_attacks) > \
            mean(getattr(f, feature) for f in normal)
@@ -242,7 +242,7 @@ def test_no_normal_line_has_attack_patterns(sample_features):
 
 
 def test_scanner_lines_are_flagged(sample_features):
-    scanners = [f for l, f in sample_features["attack"] if l.category == "scanner"]
+    scanners = [f for sample, f in sample_features["attack"] if sample.category == "scanner"]
     assert scanners and all(f.is_known_scanner for f in scanners)
     # and they probe hidden files / admin pages: .env shows up as an extension
     assert ".env" in {f.file_extension for f in scanners}

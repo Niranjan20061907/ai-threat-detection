@@ -35,7 +35,7 @@ def test_features_command_prints_every_feature(sample_log_path, capsys):
 def test_features_command_replays_history(sample_log_path, capsys):
     main(["features", str(sample_log_path), "--line", "31"])  # brute-force success
     out = capsys.readouterr().out
-    row = next(l for l in out.splitlines() if l.split()[:1] == ["auth_failure_count_5m"])
+    row = next(text for text in out.splitlines() if text.split()[:1] == ["auth_failure_count_5m"])
     assert row.split()[1] == "4"
 
 

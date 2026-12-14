@@ -95,7 +95,7 @@ def save(dataset: Dataset, folder: Path, **meta: object) -> None:
     np.save(folder / "notes.npy", np.asarray(dataset.notes))
     (folder / "meta.json").write_text(json.dumps({
         **meta,
-        "rows": int(len(dataset.y)),
+        "rows": len(dataset.y),
         "attack_rows": int(dataset.y.sum()),
         "categories": dict(sorted(Counter(dataset.categories).items())),
         "schema_fingerprint": SCHEMA_FINGERPRINT,

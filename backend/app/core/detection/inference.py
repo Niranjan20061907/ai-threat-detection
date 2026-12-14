@@ -133,7 +133,7 @@ def load_engine(model_dir: Path | str,
             return None, f"checksum mismatch for {path.name} (file changed since export)"
         try:
             sessions[name] = ort.InferenceSession(str(path), providers=["CPUExecutionProvider"])
-        except Exception as exc:  # noqa: BLE001 - any loader failure means rules-only
+        except Exception as exc:  # any loader failure means rules-only
             return None, f"onnxruntime can't load {path.name}: {exc}"
 
     return InferenceEngine(manifest, sessions), (

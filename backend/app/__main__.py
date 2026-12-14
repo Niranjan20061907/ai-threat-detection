@@ -117,7 +117,7 @@ async def _show_features(path: Path, line_no: int, models: Path | None = None) -
     print(f"\nModel input vector ({len(ENCODED_FEATURE_NAMES)} numbers, "
           f"schema fingerprint {SCHEMA_FINGERPRINT}):")
     vector = encode(request_features, behaviour)
-    for name, value in zip(ENCODED_FEATURE_NAMES, vector):
+    for name, value in zip(ENCODED_FEATURE_NAMES, vector, strict=True):
         _print_value(name, value)
 
     if models is not None:

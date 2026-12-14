@@ -132,7 +132,8 @@ def test_batch_and_single_row_give_the_same_answer(engine, raw_rows):
 
 def test_flags_use_the_saved_thresholds(engine, raw_rows):
     scores = engine.predict(raw_rows)
-    assert (scores.autoencoder_flag == (scores.autoencoder >= engine.thresholds["autoencoder"])).all()
+    expected = scores.autoencoder >= engine.thresholds["autoencoder"]
+    assert (scores.autoencoder_flag == expected).all()
 
 
 def test_predict_rejects_the_wrong_width(engine):
@@ -140,7 +141,7 @@ def test_predict_rejects_the_wrong_width(engine):
         engine.predict(np.zeros((3, 60), dtype=np.float32))
 
 
-# ---- graceful degradation: refuse, don't crash ------------------------------------------------------
+# ---- graceful degradation: refuse, don't crash ------------------------------------
 
 def _copy(trained, tmp_path) -> Path:
     folder = tmp_path / "models"

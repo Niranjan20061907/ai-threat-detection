@@ -181,7 +181,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     manifest = export_models(args.models)
-    for name, entry in manifest["models"].items():
+    for entry in manifest["models"].values():
         size = (args.models / entry["file"]).stat().st_size
         print(f"  {entry['file']:<24} {size / 1024:>9.1f} KB  sha256 {entry['sha256'][:12]}...")
 

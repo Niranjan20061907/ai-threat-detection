@@ -34,7 +34,8 @@ def encode_line(line: str) -> dict[str, float]:
     assert entry is not None
     event = Event.from_entry(entry, "r1")
     window = compute_window_features([event], event.ts)
-    return dict(zip(ENCODED_FEATURE_NAMES, encode(extract_request_features(entry), window)))
+    return dict(zip(ENCODED_FEATURE_NAMES, encode(extract_request_features(entry), window),
+                    strict=True))
 
 
 def log_line(method="GET", uri="/", proto="HTTP/1.1", status=200, size=100,
@@ -48,7 +49,8 @@ def log_line(method="GET", uri="/", proto="HTTP/1.1", status=200, size=100,
 def test_every_feature_is_encoded_or_explicitly_excluded():
     # If someone adds a feature in Step 3/4 and forgets to decide how to
     # encode it, this test fails. Nothing is dropped silently.
-    all_features = {f.name for f in fields(RequestFeatures)} | {f.name for f in fields(WindowFeatures)}
+    all_features = ({f.name for f in fields(RequestFeatures)}
+                    | {f.name for f in fields(WindowFeatures)})
     used = {c.source for c in COLUMNS}
     assert used | set(EXCLUDED_FEATURES) == all_features
     assert used & set(EXCLUDED_FEATURES) == set()
@@ -64,16 +66,16 @@ def test_names_are_unique_and_vector_length_matches():
 
 
 def test_every_value_is_a_finite_float(labelled_lines):
-    for l in labelled_lines:
-        entry = parse_line(l.text)
+    for sample in labelled_lines:
+        entry = parse_line(sample.text)
         if entry is None:
             continue
         event = Event.from_entry(entry, "r")
         vector = encode(extract_request_features(entry),
                         compute_window_features([event], event.ts))
-        for name, value in zip(ENCODED_FEATURE_NAMES, vector):
+        for name, value in zip(ENCODED_FEATURE_NAMES, vector, strict=True):
             assert isinstance(value, float) and math.isfinite(value), \
-                f"line {l.line_no}: {name}={value!r}"
+                f"line {sample.line_no}: {name}={value!r}"
 
 
 # ---- one-hot groups -------------------------------------------------------------
@@ -83,13 +85,13 @@ ONE_HOT_GROUPS = ["http_method", "http_protocol", "file_extension", "status_clas
 
 @pytest.mark.parametrize("group", ONE_HOT_GROUPS)
 def test_one_hot_group_has_exactly_one_hot(group, labelled_lines):
-    for l in labelled_lines:
-        if parse_line(l.text) is None:
+    for sample in labelled_lines:
+        if parse_line(sample.text) is None:
             continue
-        v = encode_line(l.text)
+        v = encode_line(sample.text)
         hot = [n for n in v if n.startswith(group + "=") and v[n] == 1.0]
         cold = [n for n in v if n.startswith(group + "=") and v[n] == 0.0]
-        assert len(hot) == 1, f"line {l.line_no}: {group} -> {hot}"
+        assert len(hot) == 1, f"line {sample.line_no}: {group} -> {hot}"
         assert len(hot) + len(cold) == sum(n.startswith(group + "=") for n in v)
 
 

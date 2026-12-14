@@ -184,10 +184,10 @@ async def test_redis_keys_expire():
 async def window_features_for_sample(labelled_lines):
     aggregator = WindowAggregator(InMemoryEventStore())
     out = {}
-    for l in labelled_lines:
-        entry = parse_line(l.text)
+    for sample in labelled_lines:
+        entry = parse_line(sample.text)
         if entry is not None:
-            out[l.line_no] = await aggregator.observe(entry)
+            out[sample.line_no] = await aggregator.observe(entry)
     return out
 
 
