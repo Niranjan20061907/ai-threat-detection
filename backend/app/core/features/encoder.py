@@ -154,6 +154,14 @@ EXCLUDED_FEATURES: dict[str, str] = {
 
 ENCODED_FEATURE_NAMES: tuple[str, ...] = tuple(c.name for c in COLUMNS)
 
+# Columns that are the rule engine's own answers. The random forest is trained
+# WITHOUT them: in the Step 9 ablation (3 seeds) it caught 94-99% of the
+# attacks the rules miss without them vs 82-99.6% with them. They were a
+# crutch that made it less stable. The autoencoder keeps them: without them
+# it caught fewer stealth attackers.
+RULE_DERIVED_FEATURES: tuple[str, ...] = (
+    "attack_pattern_count", "has_header_attack", "is_known_scanner")
+
 _REQUEST_FIELDS = frozenset(f.name for f in fields(RequestFeatures))
 
 
