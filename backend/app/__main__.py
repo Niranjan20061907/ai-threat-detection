@@ -25,6 +25,7 @@ from app.core.features.encoder import ENCODED_FEATURE_NAMES, SCHEMA_FINGERPRINT,
 from app.core.features.event_store import EventStore, InMemoryEventStore, RedisEventStore
 from app.core.features.extractor import FEATURE_NAMES, extract_request_features
 from app.core.features.window import WINDOW_FEATURE_NAMES
+from app.core.ingestion.client_ip import NO_TRUSTED_PROXIES, TrustedProxies, resolve_client
 from app.core.ingestion.parsers import parse_line
 
 _MAX_REQUEST_WIDTH = 70
@@ -35,7 +36,8 @@ def _print_value(name: str, value: object) -> None:
     print(f"  {name:<30} {shown}")
 
 
-async def _scan(path: Path, show_all: bool, store: EventStore) -> int:
+async def _scan(path: Path, show_all: bool, store: EventStore,
+                trusted: TrustedProxies = NO_TRUSTED_PROXIES) -> int:
     engine = RuleEngine()
     aggregator = WindowAggregator(store)
     total = malformed = 0
@@ -49,6 +51,7 @@ async def _scan(path: Path, show_all: bool, store: EventStore) -> int:
             if entry is None:
                 malformed += 1
                 continue
+            entry = resolve_client(entry, trusted)
 
             behaviour = await aggregator.observe(entry)
             result = engine.score(entry, behaviour=behaviour)
@@ -72,18 +75,20 @@ async def _scan(path: Path, show_all: bool, store: EventStore) -> int:
     return 0
 
 
-async def _scan_with_store(path: Path, show_all: bool, redis_url: str | None) -> int:
+async def _scan_with_store(path: Path, show_all: bool, redis_url: str | None,
+                           trusted: TrustedProxies) -> int:
     if redis_url is None:
-        return await _scan(path, show_all, InMemoryEventStore())
+        return await _scan(path, show_all, InMemoryEventStore(), trusted)
     client = aioredis.from_url(redis_url, decode_responses=True)
     try:
-        return await _scan(path, show_all, RedisEventStore(client))
+        return await _scan(path, show_all, RedisEventStore(client), trusted)
     finally:
         await client.aclose()
 
 
-def scan(path: Path, show_all: bool, redis_url: str | None = None) -> int:
-    return asyncio.run(_scan_with_store(path, show_all, redis_url))
+def scan(path: Path, show_all: bool, redis_url: str | None = None,
+         trusted: TrustedProxies = NO_TRUSTED_PROXIES) -> int:
+    return asyncio.run(_scan_with_store(path, show_all, redis_url, trusted))
 
 
 async def _show_features(path: Path, line_no: int, models: Path | None = None) -> int:
@@ -149,6 +154,9 @@ def main(argv: list[str] | None = None) -> int:
                           help="also show requests that matched no rule")
     scan_cmd.add_argument("--redis", metavar="URL",
                           help="keep per-IP history in Redis (default: in memory)")
+    scan_cmd.add_argument("--trusted-proxy", action="append", default=[], metavar="CIDR",
+                          help="a proxy/load balancer network whose X-Forwarded-For is "
+                               "believed (repeatable; default: none, header ignored)")
 
     feat_cmd = sub.add_parser("features", help="show the extracted features of one log line")
     feat_cmd.add_argument("logfile", type=Path)
@@ -162,7 +170,12 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     if args.command == "features":
         return show_features(args.logfile, args.line, args.models)
-    return scan(args.logfile, args.all, args.redis)
+    try:
+        trusted = TrustedProxies.parse(args.trusted_proxy)
+    except ValueError as exc:
+        print(f"error: --trusted-proxy: {exc}", file=sys.stderr)
+        return 2
+    return scan(args.logfile, args.all, args.redis, trusted)
 
 
 if __name__ == "__main__":

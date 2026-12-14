@@ -55,3 +55,35 @@ def test_features_command_falls_back_to_rules_when_models_are_missing(sample_log
     assert main(["features", str(sample_log_path), "--line", "15",
                  "--models", str(tmp_path / "none")]) == 0
     assert "rules only" in capsys.readouterr().out
+
+
+# ---- behind a proxy (Step 9) ---------------------------------------------------
+
+def _proxied_failed_logins(tmp_path):
+    # Two users behind one load balancer (10.0.0.5), each mistypes twice.
+    lines = [
+        f'10.0.0.5 - - [01/Dec/2026:10:00:0{i} +0000] "POST /login HTTP/1.1" 401 0 '
+        f'"-" "Mozilla/5.0" "{client}"'
+        for i, client in enumerate(["203.0.113.1", "198.51.100.2"] * 2)
+    ]
+    log = tmp_path / "proxied.log"
+    log.write_text("\n".join(lines) + "\n")
+    return log
+
+
+def test_without_trusted_proxy_users_behind_it_merge_into_one(tmp_path, capsys):
+    main(["scan", str(_proxied_failed_logins(tmp_path))])
+    assert "BRUTE_FORCE" in capsys.readouterr().out     # 4 failures "from" 10.0.0.5
+
+
+def test_trusted_proxy_separates_the_users(tmp_path, capsys):
+    main(["scan", str(_proxied_failed_logins(tmp_path)), "--all",
+          "--trusted-proxy", "10.0.0.0/8"])
+    out = capsys.readouterr().out
+    assert "BRUTE_FORCE" not in out                     # 2 failures each: typos
+    assert "203.0.113.1" in out and "198.51.100.2" in out
+
+
+def test_bad_trusted_proxy_is_an_error(tmp_path, capsys):
+    code = main(["scan", str(_proxied_failed_logins(tmp_path)), "--trusted-proxy", "nope"])
+    assert code == 2 and "trusted-proxy" in capsys.readouterr().err
