@@ -3,6 +3,10 @@ Parser for nginx "combined" access log lines.
 
     IP - user [time] "METHOD URI PROTOCOL" status bytes "referer" "user-agent"
 
+and nginx's default "main" format, which adds "$http_x_forwarded_for" at the
+end. That field is only stored here; whether to believe it is decided in
+client_ip.py, against the list of trusted proxies.
+
 Design rules:
   * Never raise. Logs contain attacker-controlled bytes; a bad line returns
     None and the caller counts it. One weird line must not stop the pipeline.
@@ -38,6 +42,7 @@ class ParsedLogEntry:
     user_agent: str
     raw_line: str  # original evidence, kept for analysts (capped)
     truncated: bool = False  # True if any field was cut to MAX_FIELD_LENGTH
+    forwarded_for: str = ""  # X-Forwarded-For ("main" format only), "" if none
 
 
 # The user-agent is matched greedily (.*) up to the LAST quote on the line,
@@ -52,6 +57,10 @@ _LINE_RE = re.compile(
 )
 _TIME_FORMAT = "%d/%b/%Y:%H:%M:%S %z"  # 01/Dec/2026:10:00:09 +0000
 _METHOD_RE = re.compile(r"[A-Z]{1,16}")
+# '..." "<x-forwarded-for>' at the end of the greedy user-agent group. Only
+# characters that can appear in an address list, so a UA containing '" "'
+# isn't misread; real nginx logs escape '"' inside headers as \x22 anyway.
+_UA_THEN_XFF_RE = re.compile(r'(?P<ua>.*)" "(?P<xff>[0-9A-Za-z.:,\[\] _-]*)')
 
 # 8 KB: nginx's default buffer for a request line or one header
 # (large_client_header_buffers 4 8k). Legitimate traffic stays far below it.
@@ -84,7 +93,13 @@ def parse_line(line: str) -> ParsedLogEntry | None:
     path, cut_path = _cap(path)
     query_string, cut_query = _cap(query_string)
     referer, cut_referer = _cap(referer)
-    user_agent, cut_ua = _cap(m["ua"])
+    ua, forwarded_for = m["ua"], ""
+    if (split := _UA_THEN_XFF_RE.fullmatch(ua)) is not None:
+        ua, forwarded_for = split["ua"], split["xff"]
+        if forwarded_for == "-":
+            forwarded_for = ""
+    user_agent, cut_ua = _cap(ua)
+    forwarded_for, cut_xff = _cap(forwarded_for)
 
     try:
         timestamp = datetime.strptime(m["time"], _TIME_FORMAT)
@@ -105,5 +120,6 @@ def parse_line(line: str) -> ParsedLogEntry | None:
         referer=referer,
         user_agent=user_agent,
         raw_line=line[:MAX_RAW_LINE_LENGTH],
-        truncated=cut_path or cut_query or cut_referer or cut_ua,
+        truncated=cut_path or cut_query or cut_referer or cut_ua or cut_xff,
+        forwarded_for=forwarded_for,
     )

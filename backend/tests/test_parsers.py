@@ -183,3 +183,26 @@ def test_huge_line_is_cheap():
     RuleEngine().score(entry)
     extract_request_features(entry)
     assert time.perf_counter() - start < 0.1
+
+
+# ---- nginx "main" format: combined + "$http_x_forwarded_for" (Step 9) --------
+
+def test_combined_line_has_no_forwarded_for():
+    assert parse_line(NORMAL).forwarded_for == ""
+
+
+def test_main_format_forwarded_for_is_parsed():
+    entry = parse_line(NORMAL + ' "203.0.113.9, 10.0.0.7"')
+    assert entry.forwarded_for == "203.0.113.9, 10.0.0.7"
+    assert entry.user_agent == "Mozilla/5.0 (Macintosh)"     # not swallowed into the UA
+
+
+def test_main_format_dash_means_no_forwarded_for():
+    entry = parse_line(NORMAL + ' "-"')
+    assert entry.forwarded_for == ""
+    assert entry.user_agent == "Mozilla/5.0 (Macintosh)"
+
+
+def test_oversized_forwarded_for_is_cut():
+    entry = parse_line(NORMAL + ' "' + "1.2.3.4, " * 5000 + '1.2.3.4"')
+    assert len(entry.forwarded_for) == MAX_FIELD_LENGTH and entry.truncated
