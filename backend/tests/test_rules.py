@@ -200,16 +200,16 @@ EXPECTED_RULE = {
 
 def test_sample_log(labelled_lines):
     engine = RuleEngine()
-    for l in labelled_lines:
-        entry = parse_line(l.text)
+    for sample in labelled_lines:
+        entry = parse_line(sample.text)
         if entry is None:
             continue
         hit = {m.rule for m in engine.score(entry).matches}
 
-        if l.label == "normal":
-            assert hit == set(), f"false positive on line {l.line_no}: {hit}"
-        elif l.category in EXPECTED_RULE:
-            assert EXPECTED_RULE[l.category] in hit, f"missed line {l.line_no}"
+        if sample.label == "normal":
+            assert hit == set(), f"false positive on line {sample.line_no}: {hit}"
+        elif sample.category in EXPECTED_RULE:
+            assert EXPECTED_RULE[sample.category] in hit, f"missed line {sample.line_no}"
 
 
 def test_brute_force_is_invisible_to_per_request_rules(labelled_lines):
@@ -217,6 +217,28 @@ def test_brute_force_is_invisible_to_per_request_rules(labelled_lines):
     # signature rules alone (no behaviour passed) can't see it. Behaviour
     # rules close this gap: see tests/test_behaviour.py.
     engine = RuleEngine()
-    for l in labelled_lines:
-        if l.category == "brute_force":
-            assert engine.score(parse_line(l.text)).matches == ()
+    for sample in labelled_lines:
+        if sample.category == "brute_force":
+            assert engine.score(parse_line(sample.text)).matches == ()
+
+
+# ---- oversized requests (Step 9) ---------------------------------------------
+
+def test_truncated_request_is_flagged_as_oversized():
+    # Padding a request past what a detector inspects is a known evasion:
+    # the payload hides after the cut. So being cut is itself suspicious.
+    from app.core.ingestion.parsers import MAX_FIELD_LENGTH
+
+    line = ('198.51.100.7 - - [01/Dec/2026:10:00:00 +0000] '
+            f'"GET /search?q={"a" * MAX_FIELD_LENGTH}%27%20OR%201=1-- HTTP/1.1" '
+            '200 10 "-" "Mozilla/5.0"')
+    result = RuleEngine().score(parse_line(line))
+    names = [m.rule for m in result.matches]
+    assert "OVERSIZED_REQUEST" in names
+    assert result.severity is Severity.MEDIUM
+
+
+def test_normal_request_is_not_oversized():
+    line = ('198.51.100.7 - - [01/Dec/2026:10:00:00 +0000] "GET /a?q=shoes HTTP/1.1" '
+            '200 10 "-" "Mozilla/5.0"')
+    assert RuleEngine().score(parse_line(line)).matches == ()

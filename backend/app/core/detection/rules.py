@@ -42,6 +42,12 @@ MIN_REQUESTS_FOR_ERROR_RATE = 5      # don't judge a ratio from 1-2 requests
 HIGH_ERROR_RATE = 0.5                # more than half of answers are errors
 MAX_REQUESTS_PER_MINUTE = 100
 
+# A request the parser had to cut (a field over 8 KB). Padding past an
+# inspection limit is a known way to hide a payload, so the cut itself is
+# evidence. MEDIUM, not HIGH: some clients do send huge tracking cookies or
+# query strings, and the payload itself may be gone.
+OVERSIZED_REQUEST_SCORE = 0.50
+
 
 @dataclass(frozen=True, slots=True)
 class PatternRule:
@@ -141,6 +147,9 @@ class RuleEngine:
                 if rule.pattern.search(texts[field]):
                     matches.append(RuleMatch(rule.name, rule.score, field))
                     break  # count each rule once, even if several fields match
+
+        if entry.truncated:
+            matches.append(RuleMatch("OVERSIZED_REQUEST", OVERSIZED_REQUEST_SCORE, "length"))
 
         if behaviour is not None:
             for brule in self._behaviour_rules:
