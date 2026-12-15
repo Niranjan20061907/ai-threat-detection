@@ -1,0 +1,186 @@
+"""
+Run the full detector over a REAL, unlabelled access log:
+
+    python -m ml.reallogs ../data/external/zanbil/access.log [--limit 1000000]
+
+Real traffic has no labels, so this measures what labels aren't needed for:
+
+  - alert volume: alerts per million requests and per day, for the rules,
+    each model and the fused verdict
+  - model-only alerts: flagged by the fused verdict with no rule firing.
+    These are an UPPER BOUND on false alarms (some may be attacks the rules
+    miss), grouped by path pattern so they can be looked at
+  - recalibration (roadmap A4): the anomaly thresholds were set on simulated
+    normal traffic. They are re-set at the 99.5th percentile of the FIRST
+    half of this log (rule-flagged lines left out) and measured on the
+    second half
+
+Privacy: the log holds real visitors' IP addresses and URLs. Nothing
+per-request is printed or saved: only counts and path patterns, with
+digits masked and query strings dropped.
+
+Every line goes through the production code path: parse_line, the per-IP
+windows, the rules, the exported ONNX models and the fused verdict.
+"""
+
+import argparse
+import asyncio
+import json
+import re
+import sys
+from collections import Counter
+from pathlib import Path
+
+import numpy as np
+
+from app.core.detection.inference import load_engine
+from app.core.detection.rules import RuleEngine
+from app.core.features.aggregator import WindowAggregator
+from app.core.features.encoder import ENCODED_FEATURE_NAMES, encode
+from app.core.features.event_store import InMemoryEventStore
+from app.core.features.extractor import extract_request_features
+from app.core.ingestion.parsers import parse_line
+from ml.train import DEFAULT_OUT, NOVELTY_PERCENTILE
+
+DEFAULT_RESULT = DEFAULT_OUT / "reallogs.json"
+CHUNK = 20_000
+FUSED_ALERT = 0.5
+_DIGITS = re.compile(r"\d+")
+_BOT = ENCODED_FEATURE_NAMES.index("is_known_bot")
+ANOMALY_MODELS = ("autoencoder", "isolation_forest")
+
+
+def path_pattern(path: str) -> str:
+    """Path with numbers masked and the query dropped, capped at 64 characters."""
+    pattern = _DIGITS.sub("#", path.split("?", 1)[0])
+    return pattern if len(pattern) <= 64 else pattern[:63] + "…"
+
+
+def recalibrated_threshold(scores: np.ndarray, rule_flagged: np.ndarray,
+                           first_part: np.ndarray,
+                           percentile: float = NOVELTY_PERCENTILE) -> float:
+    """Percentile of the scores on the first part of the log, rule-flagged lines left out."""
+    return float(np.percentile(scores[first_part & ~rule_flagged], percentile))
+
+
+async def _scan(path: Path, limit: int | None, engine) -> dict:
+    aggregator = WindowAggregator(InMemoryEventStore())
+    rules = RuleEngine()
+    out: dict[str, list] = {k: [] for k in ("rule", "fused", "bot", "status", "pattern",
+                                            "random_forest", "autoencoder",
+                                            "isolation_forest")}
+    first_ts = last_ts = None
+    lines = 0
+    vectors, rule_chunk = [], []
+
+    def flush() -> None:
+        if not vectors:
+            return
+        X = np.asarray(vectors, dtype=np.float32)
+        scores = engine.predict(X)
+        for name in ("random_forest", "autoencoder", "isolation_forest"):
+            out[name].extend(getattr(scores, name).tolist())
+        out["fused"].extend(engine.verdict(X, np.asarray(rule_chunk)).score.tolist())
+        out["bot"].extend((X[:, _BOT] > 0).tolist())
+        vectors.clear()
+        rule_chunk.clear()
+
+    with path.open(encoding="utf-8", errors="replace") as f:
+        for line in f:
+            if limit is not None and lines >= limit:
+                break
+            lines += 1
+            entry = parse_line(line)
+            if entry is None:
+                continue
+            behaviour = await aggregator.observe(entry, request_id=str(lines))
+            first_ts = first_ts or entry.timestamp
+            last_ts = entry.timestamp
+            vectors.append(encode(extract_request_features(entry), behaviour))
+            rule_score = rules.score(entry, behaviour=behaviour).score
+            rule_chunk.append(rule_score)
+            out["rule"].append(rule_score)
+            out["status"].append(entry.status_code // 100)
+            out["pattern"].append(path_pattern(entry.path))
+            if len(vectors) >= CHUNK:
+                flush()
+    flush()
+    days = max((last_ts - first_ts).total_seconds() / 86400, 1 / 86400) if first_ts else 1.0
+    return {"lines": lines, "days": days, **{k: np.asarray(v) for k, v in out.items()}}
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="python -m ml.reallogs", description=__doc__,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("log", type=Path)
+    parser.add_argument("--models", type=Path, default=DEFAULT_OUT)
+    parser.add_argument("--limit", type=int, default=None, help="read at most N lines")
+    parser.add_argument("--out", type=Path, default=DEFAULT_RESULT)
+    args = parser.parse_args(argv)
+
+    engine, reason = load_engine(args.models)
+    if engine is None or engine.fusion is None:
+        print(f"error: need exported models with a fusion: {reason}", file=sys.stderr)
+        return 2
+
+    r = asyncio.run(_scan(args.log, args.limit, engine))
+    n = len(r["rule"])
+    print(f"{r['lines']} lines, {n} parsed, spanning {r['days']:.2f} days")
+    if n == 0:
+        return 0
+    t = engine.thresholds
+    rule_flagged = r["rule"] > 0
+    flags = {
+        "rules": rule_flagged,
+        "random forest": r["random_forest"] >= t["random_forest"],
+        "autoencoder": r["autoencoder"] >= t["autoencoder"],
+        "isolation forest": r["isolation_forest"] >= t["isolation_forest"],
+        "fused verdict": r["fused"] >= FUSED_ALERT,
+    }
+    alerts = {}
+    print(f"\nAlerts ({', '.join(engine.fusion.inputs)} in the fused verdict):")
+    print(f"  {'':<18} {'alerts':>9} {'per million requests':>21} {'per day':>9} "
+          f"{'no rule fired':>14}")
+    for name, flagged in flags.items():
+        count = int(flagged.sum())
+        model_only = int((flagged & ~rule_flagged).sum())
+        alerts[name] = {"count": count, "per_million": count / n * 1e6,
+                        "per_day": count / r["days"], "no_rule_fired": model_only}
+        print(f"  {name:<18} {count:>9,} {count / n * 1e6:>21,.0f} "
+              f"{count / r['days']:>9,.0f} {model_only if name != 'rules' else '':>14}")
+
+    model_only = flags["fused verdict"] & ~rule_flagged
+    top = Counter(r["pattern"][model_only].tolist()).most_common(15)
+    print(f"\nFused alerts with no rule fired: {int(model_only.sum()):,} "
+          f"({model_only.mean():.2%} of requests), the upper bound on false alarms")
+    if model_only.any():
+        print(f"  from known bots: {r['bot'][model_only].mean():.1%}; "
+              f"status 4xx: {(r['status'][model_only] == 4).mean():.1%}")
+        for pattern, count in top:
+            print(f"  {count:>8,}  {pattern}")
+
+    first = np.arange(n) < n // 2
+    recal = {}
+    print(f"\nAnomaly thresholds recalibrated on the first half "
+          f"({int((first & ~rule_flagged).sum()):,} rule-clean lines), measured on the second:")
+    for name in ANOMALY_MODELS:
+        new = recalibrated_threshold(r[name], rule_flagged, first)
+        second = ~first
+        before = float((r[name][second] >= t[name]).mean())
+        after = float((r[name][second] >= new).mean())
+        recal[name] = {"simulator_threshold": t[name], "recalibrated_threshold": new,
+                       "alert_rate_before": before, "alert_rate_after": after}
+        print(f"  {name:<18} threshold {t[name]:.4f} -> {new:.4f}: alerts "
+              f"{before:.2%} -> {after:.2%} of requests")
+
+    args.out.parent.mkdir(parents=True, exist_ok=True)
+    args.out.write_text(json.dumps({
+        "lines": r["lines"], "parsed": n, "days": r["days"], "alerts": alerts,
+        "model_only_top_patterns": top, "recalibration": recal,
+    }, indent=2) + "\n")
+    print(f"saved {args.out}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
