@@ -9,3 +9,4 @@ private/
 *.egg-info/
 data/generated/
 backend/models/
+data/external/
