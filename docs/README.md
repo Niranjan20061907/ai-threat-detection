@@ -44,7 +44,7 @@ Training side:  6 simulated traffic → labelled datasets   7 training + quality
 | 8 | [ONNX and inference](08-onnx-inference.md) | Production runs the models without PyTorch, and degrades safely |
 | 9 | [Hardening](09-hardening.md) | Input caps, CI, trusted proxies, more attack types, and proof the forest doesn't copy the rules |
 
-What's still wrong, and the plan for Steps 10–17: [ROADMAP.md](ROADMAP.md).
+What's still wrong, and the plan for Steps 10–12: [ROADMAP.md](ROADMAP.md).
 
 ## Principles that run through every step
 

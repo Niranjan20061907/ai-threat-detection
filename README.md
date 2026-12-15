@@ -6,7 +6,7 @@
 <img src="https://img.shields.io/badge/python-3.12+-0D1219?style=flat-square&logo=python&logoColor=00FF9C&labelColor=080B10" alt="Python 3.12+" />
 <img src="https://img.shields.io/badge/tests-328_passing-0D1219?style=flat-square&logo=pytest&logoColor=00FF9C&labelColor=080B10" alt="328 tests passing" />
 <img src="https://img.shields.io/badge/state-Redis-0D1219?style=flat-square&logo=redis&logoColor=00D9FF&labelColor=080B10" alt="Redis" />
-<img src="https://img.shields.io/badge/status-step_9_of_17-0D1219?style=flat-square&labelColor=080B10" alt="Status: step 9 of 17" />
+<img src="https://img.shields.io/badge/status-step_9_of_12-0D1219?style=flat-square&labelColor=080B10" alt="Status: step 9 of 12" />
 
 [Build log](docs/README.md) · [Roadmap](docs/ROADMAP.md) · [Architecture](#architecture) · [Progress](#progress) · [Try it](#try-it) · [Design highlights](#design-highlights-so-far) · [Layout](#layout)
 
@@ -16,9 +16,9 @@
 
 A real-time threat detection engine that reads nginx access logs and decides, request by request, whether the traffic is an attack. It combines **signature rules**, which work from day 0, with an **ML ensemble** (autoencoder, random forest and isolation forest) that will learn what normal traffic looks like.
 
-I'm building it **from scratch, step by step**, to learn how ML-based intrusion detection works end to end: log parsing, feature engineering, anomaly detection, async pipelines and real-time alerting.
+I'm building it **step by step** to learn how ML-based intrusion detection works end to end: log parsing, feature engineering, anomaly detection, async pipelines and real-time alerting.
 
-> **Status:** steps 0–9 are built and tested: parser, rule engine, per-request features, per-IP behaviour, the encoder that turns them into the model's 61-number input, a ~155,000-row labelled dataset built by replaying simulated traffic through that same pipeline, three trained models (random forest, isolation forest, autoencoder), and an ONNX inference engine that runs them without PyTorch and falls back to rules-only mode if they can't be used, plus hardening: capped input sizes, CI, the real client IP behind trusted proxies, and more simulated attack types. Combining the scores into one verdict, the live pipeline, the API and the dashboard are **planned**, not implemented yet.
+> **Status:** steps 0–9 are built and tested: parser, rule engine, per-request features, per-IP behaviour, the encoder that turns them into the model's 61-number input, a ~155,000-row labelled dataset built by replaying simulated traffic through that same pipeline, three trained models (random forest, isolation forest, autoencoder), and an ONNX inference engine that runs them without PyTorch and falls back to rules-only mode if they can't be used, plus hardening: capped input sizes, CI, the real client IP behind trusted proxies, and more simulated attack types. Next: combining the scores into one verdict, then evaluating on data my simulator didn't generate. The live pipeline, API and dashboard are **paused** until that evaluation is done (see the [roadmap](docs/ROADMAP.md)).
 >
 > **How and why each step was built:** see the [build log](docs/README.md), one page per step.
 
@@ -64,10 +64,9 @@ flowchart LR
 | 8 | ONNX export + inference engine: parity-tested, checksummed, batch inference, rules-only fallback | ✅ |
 | 9 | Hardening: CI, licence, input-length cap, trusted-proxy client IP, circularity experiment, more attack types | ✅ |
 | 10 | Score fusion: rules + three models → one score and severity | ⏳ |
-| 11–12 | Async 4-stage pipeline, log tailer with rotation handling | |
-| 13 | Evaluation on a public dataset and at realistic attack rates | |
-| 14–15 | Postgres + FastAPI, WebSocket live alerts, dashboard | |
-| 16–17 | Docker Compose, traffic simulator, retraining loop | |
+| 11 | Evaluation on outside data: CSIC 2010 (request-only model), false alarms on real access logs, realistic attack rates | |
+| 12 | Write-up: shortcut learning in intrusion detection and how to test for it | |
+| paused | Async pipeline, log tailer, Postgres + FastAPI, live alerts, dashboard, Docker, retraining | |
 
 Known shortcomings and the order they get fixed in: [docs/ROADMAP.md](docs/ROADMAP.md).
 
