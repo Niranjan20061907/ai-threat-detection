@@ -136,6 +136,15 @@ async def _show_features(path: Path, line_no: int, models: Path | None = None) -
                 flagged = "ATTACK" if getattr(scores, f"{name}_flag")[0] else "normal"
                 print(f"  {name:<30} {getattr(scores, name)[0]:>8.4f}  "
                       f"threshold {engine.thresholds[name]:.4f}  -> {flagged}")
+            rule_result = RuleEngine().score(target, behaviour=behaviour)
+            verdict = engine.verdict([vector], [rule_result.score])
+            if verdict is not None:
+                note = ("  (signature override: a critical rule matched)"
+                        if verdict.overridden[0] else "")
+                print(f"\nFused verdict: {verdict.score[0]:.4f} {verdict.severity[0]}{note}")
+                print(f"  rules {rule_result.score:.2f} "
+                      f"({', '.join(m.rule for m in rule_result.matches) or 'no match'}), "
+                      f"fusion inputs: {', '.join(engine.fusion.inputs)}")
     return 0
 
 

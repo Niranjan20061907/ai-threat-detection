@@ -150,6 +150,9 @@ def export_models(model_dir: Path) -> dict:
             "autoencoder": entry("autoencoder", output="error"),
         },
     }
+    fusion_path = model_dir / "fusion.json"       # from python -m ml.fusion (Step 10)
+    if fusion_path.is_file():
+        manifest["fusion"] = json.loads(fusion_path.read_text())["fusion"]
     (model_dir / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
     return manifest
 

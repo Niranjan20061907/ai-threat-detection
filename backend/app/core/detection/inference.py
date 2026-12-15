@@ -23,8 +23,12 @@ import hashlib
 import json
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from app.core.features.encoder import ENCODED_FEATURE_NAMES, SCHEMA_FINGERPRINT
+
+if TYPE_CHECKING:
+    from app.core.detection.fusion import FusedVerdict
 
 try:                                    # optional: without these, rules-only mode
     import numpy as np
@@ -58,6 +62,9 @@ class InferenceEngine:
         self.thresholds = {n: float(manifest["models"][n]["threshold"]) for n in MODEL_NAMES}
         # Column positions each model reads; load_engine has checked the names.
         self._columns = {n: _input_columns(manifest["models"][n]) for n in MODEL_NAMES}
+        # Step 10's fused verdict; None for models exported before it.
+        from app.core.detection.fusion import Fusion  # numpy, present when we get here
+        self.fusion = Fusion.from_dict(manifest["fusion"]) if "fusion" in manifest else None
 
     def _run(self, name: str, X: "np.ndarray") -> "np.ndarray":
         entry = self._manifest["models"][name]
@@ -82,6 +89,19 @@ class InferenceEngine:
         t = self.thresholds
         return ModelScores(rf, iso, ae, rf >= t["random_forest"],
                            iso >= t["isolation_forest"], ae >= t["autoencoder"])
+
+    def verdict(self, rows: "np.ndarray", rule_scores: "np.ndarray") -> "FusedVerdict | None":
+        """
+        One fused verdict per row (Step 10): the model scores combined with
+        each row's rule score. None if these models were exported without
+        a fusion; the caller then falls back to the rule score alone.
+        """
+        if self.fusion is None:
+            return None
+        s = self.predict(rows)
+        return self.fusion.verdict({"random_forest": s.random_forest,
+                                    "autoencoder": s.autoencoder,
+                                    "isolation_forest": s.isolation_forest}, rule_scores)
 
 
 def _sha256(path: Path) -> str:
@@ -136,5 +156,9 @@ def load_engine(model_dir: Path | str,
         except Exception as exc:  # any loader failure means rules-only
             return None, f"onnxruntime can't load {path.name}: {exc}"
 
-    return InferenceEngine(manifest, sessions), (
+    try:
+        engine = InferenceEngine(manifest, sessions)
+    except (KeyError, TypeError, ValueError) as exc:
+        return None, f"invalid fusion or model settings in the manifest: {exc}"
+    return engine, (
         f"loaded {len(sessions)} models trained {manifest.get('trained_at', '?')}")

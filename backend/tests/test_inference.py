@@ -28,6 +28,7 @@ from ml.build_dataset import main as build_main
 from ml.data import load_split
 from ml.export import export_models
 from ml.forests import isolation_score
+from ml.fusion import main as fusion_main
 from ml.scaling import RobustScaler
 from ml.train import main as train_main
 
@@ -41,6 +42,7 @@ def trained(tmp_path_factory):
     build_main(["--sessions", "100", "--out", str(root / "data")])
     train_main(["--data", str(root / "data"), "--out", str(root / "models"),
                 "--epochs", "4", "--trees", "30"])
+    fusion_main(["--data", str(root / "data"), "--models", str(root / "models")])
     export_models(root / "models")
     return root
 
@@ -210,6 +212,48 @@ def test_manifest_without_inputs_means_all_columns(trained, tmp_path):
     (folder / "manifest.json").write_text(json.dumps(manifest))
     engine, _ = load_engine(folder, require_gate=False)
     assert engine is not None
+
+
+def test_fusion_is_exported_and_used(trained, engine, raw_rows):
+    manifest = json.loads((trained / "models" / "manifest.json").read_text())
+    assert "rules" in manifest["fusion"]["inputs"]
+    verdict = engine.verdict(raw_rows[:10], np.zeros(10))
+    assert verdict.score.shape == (10,)
+    assert ((verdict.score >= 0) & (verdict.score <= 1)).all()
+
+
+def test_critical_signature_survives_the_engine(engine, raw_rows):
+    verdict = engine.verdict(raw_rows[:3], np.array([0.95, 0.95, 0.95]))
+    assert (verdict.score >= 0.95).all()
+
+
+def test_models_exported_without_fusion_still_load(trained, tmp_path):
+    folder = _copy(trained, tmp_path)
+    manifest = json.loads((folder / "manifest.json").read_text())
+    del manifest["fusion"]
+    (folder / "manifest.json").write_text(json.dumps(manifest))
+    engine, _ = load_engine(folder, require_gate=False)
+    assert engine is not None and engine.verdict(np.zeros((1, 61)), np.zeros(1)) is None
+
+
+def test_broken_fusion_is_refused_not_raised(trained, tmp_path):
+    folder = _copy(trained, tmp_path)
+    manifest = json.loads((folder / "manifest.json").read_text())
+    manifest["fusion"]["inputs"] = ["no_such_model"]
+    (folder / "manifest.json").write_text(json.dumps(manifest))
+    engine, reason = load_engine(folder, require_gate=False)
+    assert engine is None and "fusion" in reason
+
+
+def test_features_command_prints_the_fused_verdict(trained, tmp_path, sample_log_path, capsys):
+    from app.__main__ import main
+    folder = _copy(trained, tmp_path)
+    manifest = json.loads((folder / "manifest.json").read_text())
+    manifest["gate_passed"] = True          # tiny test models; the command requires the gate
+    (folder / "manifest.json").write_text(json.dumps(manifest))
+    assert main(["features", str(sample_log_path), "--line", "17", "--models", str(folder)]) == 0
+    out = capsys.readouterr().out
+    assert "Fused verdict" in out and "signature override" in out    # line 17: Log4Shell
 
 
 def test_engine_runs_without_pytorch_or_scikit_learn(trained, raw_rows):
