@@ -31,7 +31,8 @@ Grouped by what they put at risk, most serious first within each group.
 | B1 | Behind a proxy or CDN every request has the proxy's IP, so per-IP behaviour merges all users | read the client IP from `X-Forwarded-For`, trusting only configured proxy addresses | ✅ Step 9 |
 | B2 | Distributed attacks (credential stuffing from many IPs) and IPv6 address rotation beat per-IP windows | add per-endpoint and per-/64 windows | paused |
 | B3 | POST bodies aren't in access logs, so body payloads are invisible | out of scope for a log-based detector; state it clearly | README |
-| B4 | No score fusion: three scores, no verdict | one calibrated verdict with a signature override | Step 10 |
+| B4 | No score fusion: three scores, no verdict | one calibrated verdict with a signature override | ✅ Step 10 |
+| B5 | The autoencoder and isolation forest add nothing to the fused verdict **on simulated data** (found in Step 10), where the forest is near perfect | re-test whether they earn a place on outside data | Step 11 |
 
 ### C. Engineering
 
@@ -60,8 +61,8 @@ Revised after Step 9. Every ML number so far comes from data my own simulator ge
 | Step | What | Fixes |
 |---|---|---|
 | **9 ✅** | **Hardening:** CI + ruff, licence, input-length cap, trusted-proxy client IP, the circularity experiment, open-redirect / CRLF / file-inclusion sessions | A2 A3 B1 C1–C4 |
-| 10 | **Score fusion, kept small:** a calibrated combination fitted on validation data, a signature override, and a measured keep-or-drop decision on the isolation forest | B4 |
-| 11 | **Evaluation on outside data:** (a) CSIC 2010, labelled HTTP requests, with a request-only model, because it has no IPs, status codes or sessions; (b) false-alarm rate of the full model on real, unlabelled access logs; (c) alert volume at realistic attack rates. Reported next to the simulated numbers, whatever they show | A1 A4 A5 A6 A7 |
+| **10 ✅** | **Score fusion, kept small:** a calibrated combination fitted on validation data, a signature override, and a measured keep-or-drop decision on the isolation forest | B4 |
+| 11 | **Evaluation on outside data:** (a) CSIC 2010, labelled HTTP requests, with a request-only model, because it has no IPs, status codes or sessions; (b) false-alarm rate of the full model on real, unlabelled access logs; (c) alert volume at realistic attack rates. Reported next to the simulated numbers, whatever they show | A1 A4 A5 A6 A7 B5 |
 | 12 | **Write-up of the method:** how shortcut learning inflates intrusion-detection scores and how the stealth probe and ablation test for it | — |
 
 Neither outside dataset is perfect: CSIC 2010 is itself generated traffic and can't test the behaviour features, and real logs have no labels, so they measure false alarms but not detection. Together they cover what the simulator can't.
