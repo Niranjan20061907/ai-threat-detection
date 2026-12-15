@@ -138,12 +138,13 @@ def main(argv: list[str] | None = None) -> int:
 
     chosen_verdict = fusion.verdict(test_scores, test.rule_scores)
     print(f"\nTest set, {len(test.y)} rows (fused verdicts flag at score >= 0.5):")
-    print(f"  {'':<46} {'precision':>9} {'recall':>7} {'PR-AUC':>7} {'false alarms':>12} "
+    print(f"  {'':<54} {'precision':>9} {'recall':>7} {'PR-AUC':>7} {'false alarms':>12} "
           f"{'stealth':>8} {'rule misses':>11}")
     for name, m in rows.items():
         fa = m["fp"] / max(m["fp"] + m["tn"], 1)
-        mark = " *" if name.startswith(chosen + " ") else ""
-        print(f"  {name + mark:<46} {m['precision']:>9.3f} {m['recall']:>7.3f} "
+        mark = " *" if name in (f"{chosen} (no override)",
+                                f"{chosen} + signature override") else ""
+        print(f"  {name + mark:<54} {m['precision']:>9.3f} {m['recall']:>7.3f} "
               f"{m['pr_auc']:>7.3f} {fa:>11.2%} {m['stealth_recall']:>8.1%} "
               f"{m['rule_misses_caught']:>11.1%}")
     print(f"  * chosen; the signature override set {int(chosen_verdict.overridden.sum())} "
