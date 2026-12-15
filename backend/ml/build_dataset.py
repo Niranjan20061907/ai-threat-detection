@@ -8,7 +8,8 @@ For each split (train, test) it:
   2. REPLAYS that log through the production code: parse_line ->
      extract_request_features -> WindowAggregator -> encode
   3. saves X.npy (rows x 61 float32), y.npy (1 = attack), categories.npy,
-     sessions.npy (which simulated actor sent each row), rule_flagged.npy
+     sessions.npy (which simulated actor sent each row), rule_scores.npy
+     (the rule engine's score, 0 = no match), rule_flagged.npy
      (did the rule engine flag it?), notes.npy (e.g. "sqli attempt (stealth)")
      and meta.json (feature names + schema
      fingerprint)
@@ -53,6 +54,7 @@ class Dataset:
     rule_flagged: np.ndarray    # (rows,) bool: did the Step 2/4 rule engine flag it?
     sessions: np.ndarray        # (rows,) int: simulated session id, -1 if unknown
     notes: tuple[str, ...] = ()  # generator's note per row, e.g. "xss attempt (stealth)"
+    rule_scores: np.ndarray | None = None  # (rows,) float32: rule score, 0 if no match
 
 
 async def _replay(log_path: Path, labels_path: Path) -> Dataset:
@@ -61,7 +63,7 @@ async def _replay(log_path: Path, labels_path: Path) -> Dataset:
 
     aggregator = WindowAggregator(InMemoryEventStore())
     engine = RuleEngine()
-    rows, y, categories, flagged, sessions, notes = [], [], [], [], [], []
+    rows, y, categories, scores, sessions, notes = [], [], [], [], [], []
     with log_path.open(encoding="utf-8", errors="replace") as f:
         for line_no, line in enumerate(f, start=1):
             entry = parse_line(line)
@@ -73,12 +75,12 @@ async def _replay(log_path: Path, labels_path: Path) -> Dataset:
             categories.append(labels[line_no]["category"])
             sessions.append(int(labels[line_no].get("session") or -1))
             notes.append(labels[line_no].get("note") or "")
-            flagged.append(bool(engine.score(entry, behaviour=behaviour).matches))
+            scores.append(engine.score(entry, behaviour=behaviour).score)
 
     return Dataset(np.asarray(rows, dtype=np.float32).reshape(-1, len(ENCODED_FEATURE_NAMES)),
                    np.asarray(y, dtype=np.int8), tuple(categories),
-                   np.asarray(flagged, dtype=bool), np.asarray(sessions, dtype=np.int32),
-                   tuple(notes))
+                   np.asarray(scores) > 0, np.asarray(sessions, dtype=np.int32),
+                   tuple(notes), np.asarray(scores, dtype=np.float32))
 
 
 def build_dataset(log_path: Path, labels_path: Path) -> Dataset:
@@ -92,6 +94,8 @@ def save(dataset: Dataset, folder: Path, **meta: object) -> None:
     np.save(folder / "categories.npy", np.asarray(dataset.categories))
     np.save(folder / "sessions.npy", dataset.sessions)
     np.save(folder / "rule_flagged.npy", dataset.rule_flagged)
+    if dataset.rule_scores is not None:
+        np.save(folder / "rule_scores.npy", dataset.rule_scores)
     np.save(folder / "notes.npy", np.asarray(dataset.notes))
     (folder / "meta.json").write_text(json.dumps({
         **meta,

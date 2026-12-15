@@ -27,6 +27,7 @@ class Split:
     rule_flagged: np.ndarray  # (rows,) bool
     # (rows,) bool: a payload from an attacker who otherwise browses normally
     stealth: np.ndarray
+    rule_scores: np.ndarray | None = None  # (rows,) float, 0 = no rule matched
 
 
 def load_split(folder: Path) -> Split:
@@ -38,8 +39,9 @@ def load_split(folder: Path) -> Split:
                          f"{SCHEMA_FINGERPRINT}. Rebuild it: python -m ml.build_dataset")
     load = lambda name: np.load(folder / f"{name}.npy")  # noqa: E731
     stealth = np.char.endswith(load("notes").astype(str), "(stealth)")
+    scores = load("rule_scores") if (folder / "rule_scores.npy").is_file() else None
     return Split(load("X"), load("y"), load("categories"), load("sessions"),
-                 load("rule_flagged"), stealth)
+                 load("rule_flagged"), stealth, scores)
 
 
 def group_split(y: np.ndarray, sessions: np.ndarray, val_fraction: float = 0.15,

@@ -127,6 +127,18 @@ def test_dataset_shape_and_types(dataset, train_records):
     assert dataset.sessions.tolist() == [r.session for r in train_records]
 
 
+def test_rule_scores_are_saved_next_to_the_verdicts(dataset, tmp_path):
+    # Step 10's fusion learns from the rule engine's score, not just yes/no.
+    assert dataset.rule_scores.shape == dataset.y.shape
+    assert ((dataset.rule_scores >= 0) & (dataset.rule_scores <= 1)).all()
+    assert ((dataset.rule_scores > 0) == dataset.rule_flagged).all()
+    from ml.build_dataset import save
+    from ml.data import load_split
+    save(dataset, tmp_path / "d", schema_fingerprint=SCHEMA_FINGERPRINT,
+         feature_names=list(ENCODED_FEATURE_NAMES))
+    assert np.array_equal(load_split(tmp_path / "d").rule_scores, dataset.rule_scores)
+
+
 def column(dataset, name):
     return dataset.X[:, ENCODED_FEATURE_NAMES.index(name)]
 
