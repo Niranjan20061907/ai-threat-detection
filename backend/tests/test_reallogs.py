@@ -69,11 +69,13 @@ def test_reallogs_command_reports_alert_volume(setup, capsys):
     assert code == 0
     out = capsys.readouterr().out
     for text in ("402 lines, 401 parsed", "per million requests", "fused verdict",
+                 "Rules that fired",
                  "no rule fired", "recalibrated"):
         assert text in out, text
     saved = json.loads(out_json.read_text())
     assert saved["parsed"] == 401
     assert saved["alerts"]["rules"]["count"] >= 1          # the UNION SELECT line
+    assert saved["rules_fired"].get("SQL_INJECTION", 0) >= 1
     text = out_json.read_text()
     assert "5.1." not in text and "UNION" not in text      # no IPs, no queries saved
 

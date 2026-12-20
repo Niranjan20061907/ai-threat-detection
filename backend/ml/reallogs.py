@@ -69,6 +69,7 @@ async def _scan(path: Path, limit: int | None, engine) -> dict:
     out: dict[str, list] = {k: [] for k in ("rule", "fused", "bot", "status", "pattern",
                                             "random_forest", "autoencoder",
                                             "isolation_forest")}
+    fired: Counter[str] = Counter()
     first_ts = last_ts = None
     lines = 0
     vectors, rule_chunk = [], []
@@ -97,7 +98,9 @@ async def _scan(path: Path, limit: int | None, engine) -> dict:
             first_ts = first_ts or entry.timestamp
             last_ts = entry.timestamp
             vectors.append(encode(extract_request_features(entry), behaviour))
-            rule_score = rules.score(entry, behaviour=behaviour).score
+            result = rules.score(entry, behaviour=behaviour)
+            rule_score = result.score
+            fired.update({m.rule for m in result.matches})
             rule_chunk.append(rule_score)
             out["rule"].append(rule_score)
             out["status"].append(entry.status_code // 100)
@@ -106,7 +109,8 @@ async def _scan(path: Path, limit: int | None, engine) -> dict:
                 flush()
     flush()
     days = max((last_ts - first_ts).total_seconds() / 86400, 1 / 86400) if first_ts else 1.0
-    return {"lines": lines, "days": days, **{k: np.asarray(v) for k, v in out.items()}}
+    return {"lines": lines, "days": days, "fired": fired,
+            **{k: np.asarray(v) for k, v in out.items()}}
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -149,6 +153,10 @@ def main(argv: list[str] | None = None) -> int:
         print(f"  {name:<18} {count:>9,} {count / n * 1e6:>21,.0f} "
               f"{count / r['days']:>9,.0f} {model_only if name != 'rules' else '':>14}")
 
+    print("\nRules that fired (a request can match several):")
+    for rule, count in r["fired"].most_common():
+        print(f"  {rule:<22} {count:>9,}  {count / n:.3%} of requests")
+
     model_only = flags["fused verdict"] & ~rule_flagged
     top = Counter(r["pattern"][model_only].tolist()).most_common(15)
     print(f"\nFused alerts with no rule fired: {int(model_only.sum()):,} "
@@ -176,7 +184,8 @@ def main(argv: list[str] | None = None) -> int:
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(json.dumps({
         "lines": r["lines"], "parsed": n, "days": r["days"], "alerts": alerts,
-        "model_only_top_patterns": top, "recalibration": recal,
+        "rules_fired": dict(r["fired"].most_common()), "model_only_top_patterns": top,
+        "recalibration": recal,
     }, indent=2) + "\n")
     print(f"saved {args.out}")
     return 0
