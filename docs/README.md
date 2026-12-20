@@ -44,8 +44,9 @@ Training side:  6 simulated traffic → labelled datasets   7 training + quality
 | 8 | [ONNX and inference](08-onnx-inference.md) | Production runs the models without PyTorch, and degrades safely |
 | 9 | [Hardening](09-hardening.md) | Input caps, CI, trusted proxies, more attack types, and proof the forest doesn't copy the rules |
 | 10 | [Score fusion](10-score-fusion.md) | One verdict per request; each model has to earn its place, and confirmed signatures can't be outvoted |
+| 11 | [Outside data](11-outside-data.md) | CSIC 2010 and 10.4 million real requests: the simulated numbers don't hold, and why |
 
-What's still wrong, and the plan for Steps 11–12: [ROADMAP.md](ROADMAP.md).
+What's still wrong, and the plan for Step 12: [ROADMAP.md](ROADMAP.md).
 
 ## Principles that run through every step
 

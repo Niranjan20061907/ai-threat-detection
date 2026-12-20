@@ -113,4 +113,75 @@ This is **shortcut learning**: the model found a feature that separates the clas
 
 ## Part B: Real access logs
 
-*In progress:* `python -m ml.reallogs` is built and tested; the run on the real log follows.
+### The data
+
+A real nginx access log of an Iranian online shop, zanbil.ir: **10,365,152 requests over 4.7 days** in January 2019 (Zaker, F., 2019, "Online Shopping Store - Web Server Logs", Harvard Dataverse, doi:10.7910/DVN/3QBYB5; the Kaggle copy, released as CC0). It has no labels, so it can't measure detection. It does measure what a real site would see: **how many alerts, and on what.**
+
+The log holds real visitors' IP addresses, so it stays in `data/external/` (ignored by git). The tool prints and saves only counts and path patterns, with digits masked and query strings dropped.
+
+### Method
+
+```bash
+cd backend && .venv/bin/python -m ml.reallogs ../data/external/zanbil/access.log
+```
+
+Every line goes through the production path: `parse_line`, the per-IP windows, the rules, the exported ONNX models and the Step 10 fused verdict. It takes about 45 minutes on a laptop. 76 of 10,365,152 lines didn't parse.
+
+### Results
+
+| | Alerts | Share of requests | Alerts per day | With no rule firing |
+|---|---|---|---|---|
+| Rules | 1,043,194 | 10.06% | 222,450 | — |
+| Random forest | 194,561 | 1.88% | 41,488 | 136,563 |
+| Autoencoder (simulator threshold) | 5,393,632 | 52.04% | 1,150,133 | 4,352,750 |
+| Isolation forest (simulator threshold) | 308,082 | 2.97% | 65,695 | 256,726 |
+| **Fused verdict** | **214,017** | **2.06%** | **45,637** | 142,297 |
+
+**Which rules fired** (a request can match several):
+
+| Rule | Requests | Share |
+|---|---|---|
+| RATE_ANOMALY (> 100 requests a minute from one IP) | 973,208 | 9.39% |
+| HIGH_ERROR_RATE (> half of 5 or more answers are errors) | 73,574 | 0.71% |
+| BRUTE_FORCE (3+ failed logins in 5 minutes) | 9,766 | 0.09% |
+| DOUBLE_ENCODING | 3,964 | 0.04% |
+| LOGIN_AFTER_FAILURES | 892 | 0.01% |
+| SQL injection, XSS, command injection, CRLF, open redirect, scanner UA, path traversal | 1,876 together | 0.02% |
+
+**Anomaly thresholds recalibrated on the site's own traffic** (roadmap A4). Each threshold is set at the 99.5th percentile of the first half of the log, leaving out rule-flagged lines, and measured on the second half:
+
+| | Threshold | Alerts, second half |
+|---|---|---|
+| Autoencoder | 0.0789 → 0.9014 | 48.83% → **0.79%** |
+| Isolation forest | 0.6138 → 0.6439 | 2.96% → **0.80%** |
+
+### What it means
+
+**1. As built, the detector would bury an analyst.** The rules alone would raise about 222,000 alerts a day, and the fused verdict about 46,000. Real attacks on a shop are a tiny share of traffic, so almost all of these are false alarms.
+
+**2. The noise comes from two behaviour thresholds, not the signatures.** The rate rule makes up 93% of rule alerts. On a sample of the first 100,000 lines I looked at who triggers it: 65 clients with browser user agents, 99% of their requests answered 200 OK, mostly product-image URLs. A real shop page loads dozens of images at once, and Iranian mobile carriers put many users behind one IP. My simulated site has neither, so "100 requests a minute" looked like a safe limit there. The error-rate rule fires largely on `/favicon.ico` and `/apple-touch-icon*.png` 404s, the same gap the hand-labelled sample showed in Step 9 (A7). **Signature rules are quiet:** about 1,900 hits in 10.4 million requests. Those may be real attacks, but without labels I can't say.
+
+**3. Anomaly thresholds must be set per site.** With the threshold from simulated traffic, the autoencoder flags half of all real requests. Recalibrated on the site's own first half, it flags 0.79%. That matches what CSIC showed: anomaly models only work fitted to the site they watch. But 0.8% of 2.2 million requests a day is still about 17,500 alerts a day each, so on their own they aren't an alert source; they're a ranking.
+
+**4. The fused verdict's model-only alerts look like ordinary shop traffic.** 142,297 fused alerts (1.37% of requests) have no rule behind them; this is the upper bound on its false alarms. The top patterns are `/image/#`, a JSON list endpoint, search filters and basket images. Only 6.4% got a 4xx answer. Nothing in the top fifteen looks like an attack path. This is the same failure CSIC showed: the forest learned the simulated site, not attacks.
+
+**5. I didn't tune anything to this log.** Changing the thresholds now and re-measuring on the same log would only show that I can fit one site. The fixes belong in the roadmap: rate limits per path class, with static assets counted separately; the rate rule off by default until the site's own baseline is known; and anomaly thresholds always recalibrated on the site's own first days of traffic.
+
+### Limitations
+
+- **No labels.** Every alert here is "unexplained", not "false". Some model-only alerts may be real attacks the rules miss.
+- **One site, 4.7 days, 2019.** Another site's traffic will differ, and that's the point: thresholds have to be learned per site.
+- **The rate rule's diagnosis comes from a 100,000-line sample**, not the whole log.
+
+## Summary: simulated vs outside data
+
+| | Simulated test set (Step 10) | CSIC 2010, access-log view | Real shop log |
+|---|---|---|---|
+| Rules: false alarms | 0.06% | 0.00% | ≤ 10.1% of requests flagged¹ |
+| Forest / fused verdict: false alarms | 0.03% | 50.9% (forest) | ≤ 2.06% flagged¹ |
+| Autoencoder: false alarms | 0.70% | 0.61% (trained on CSIC) | 52% → 0.79% after recalibration¹ |
+| Recall, forest / fused verdict | 1.000 | 0.659 at 50.9% false alarms | can't be measured |
+
+¹ Upper bounds: share of all requests flagged, and some of those may be attacks.
+
+The simulated numbers were not the system's performance; they were the simulator's. On data I didn't generate, **the signature rules hold up** (precise, quiet), **the supervised forest doesn't transfer** (it learned my site's layout), and **anomaly models only work once fitted to the site they watch.**
