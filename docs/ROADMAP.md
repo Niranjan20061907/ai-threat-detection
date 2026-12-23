@@ -29,7 +29,7 @@ Grouped by what they put at risk, most serious first within each group.
 | # | Problem | Fix | Where |
 |---|---|---|---|
 | B1 | Behind a proxy or CDN every request has the proxy's IP, so per-IP behaviour merges all users | read the client IP from `X-Forwarded-For`, trusting only configured proxy addresses | ✅ Step 9 |
-| B2 | Distributed attacks (credential stuffing from many IPs) and IPv6 address rotation beat per-IP windows | add per-endpoint and per-/64 windows | paused |
+| B2 | Distributed attacks (credential stuffing from many IPs) and IPv6 address rotation beat per-IP windows | add per-endpoint and per-/64 windows | Step 16 |
 | B3 | POST bodies aren't in access logs, so body payloads are invisible | out of scope for a log-based detector; state it clearly | ✅ Step 12 |
 | B4 | No score fusion: three scores, no verdict | one calibrated verdict with a signature override | ✅ Step 10 |
 | B5 | The autoencoder and isolation forest add nothing to the fused verdict **on simulated data** (found in Step 10), where the forest is near perfect | re-test whether they earn a place on outside data | ✅ measured in Step 11 |
@@ -42,25 +42,25 @@ Grouped by what they put at risk, most serious first within each group.
 | C2 | No linter or type checker | ruff in CI | ✅ Step 9 |
 | C3 | No limit on input length: a 4 MB line costs 266 ms of regex time | cap line length and field length in the parser, count what's cut | ✅ Step 9 |
 | C4 | No licence, so nobody may legally reuse the code | add a licence file | ✅ Step 9 |
-| C5 | Dependencies are ranges, not pinned | a lockfile | paused |
-| C6 | Model files aren't versioned | version in the manifest; keep the previous model for rollback | paused |
+| C5 | Dependencies are ranges, not pinned | a lockfile | Step 15 |
+| C6 | Model files aren't versioned | version in the manifest; keep the previous model for rollback | later |
 | C7 | Manifest checksums catch accidents, not tampering by someone who can rewrite the manifest | sign artefacts | later |
 
 ### D. Product
 
 | # | Problem | Where |
 |---|---|---|
-| D1 | Nothing runs live: no tailer, pipeline, API or dashboard | paused |
-| D2 | Can't be tried in one command | paused |
-| D3 | No demo a reviewer can watch | paused |
+| D1 | Nothing runs live: no tailer, pipeline, API or dashboard | Steps 14–15 |
+| D2 | Can't be tried in one command | Step 16 |
+| D3 | No demo a reviewer can watch | Step 16 |
 
 ### Found in Step 11
 
 | # | Shortcoming | Evidence | Fix | Where |
 |---|---|---|---|---|
-| E1 | The supervised forest learned my simulated site's layout and methods, not attacks | on CSIC 2010 it flags 3–70% of normal requests depending on the seed (median 28%), driven by the file type; without layout columns still 26%, driven by the POST method | train on the deployment's own traffic; dropping columns alone isn't enough; never ship a forest trained on one site to another | paused |
-| E2 | The rate rule's 100-a-minute limit doesn't fit a real shop | 9.4% of a real shop's requests flagged: browsers loading product images, carrier NAT | rate limits per path class with static assets counted apart; off until the site's baseline is known | paused |
-| E3 | Error-rate rule fires on automatic icon requests | `/favicon.ico`, `/apple-touch-icon*.png` 404s on the real log | leave known browser-automatic paths out of the error ratio | paused |
+| E1 | The supervised forest learned my simulated site's layout and methods, not attacks | on CSIC 2010 it flags 3–70% of normal requests depending on the seed (median 28%), driven by the file type; without layout columns still 26%, driven by the POST method | train on the deployment's own traffic; dropping columns alone isn't enough; never ship a forest trained on one site to another | contained in [Step 13](13-site-calibration.md): it can't alert alone. A forest trained on the site's own labels: later |
+| E2 | The rate rule's 100-a-minute limit doesn't fit a real shop | 9.4% of a real shop's requests flagged: browsers loading product images, carrier NAT | rate limits per path class with static assets counted apart; off until the site's baseline is known | ✅ Step 13, except that without a profile the old limit still applies |
+| E3 | Error-rate rule fires on automatic icon requests | `/favicon.ico`, `/apple-touch-icon*.png` 404s on the real log | leave known browser-automatic paths out of the error ratio | ✅ Step 13 |
 | E4 | 40% of CSIC attacks are only in POST bodies, which access logs never show | CSIC 2010 | state it as a scope limit; body inspection needs a WAF or app hook | ✅ stated in [Step 12](12-method.md#scope-and-limits) |
 
 ## The plan
@@ -73,19 +73,18 @@ Revised after Step 9. Every ML number so far comes from data my own simulator ge
 | **10 ✅** | **Score fusion, kept small:** a calibrated combination fitted on validation data, a signature override, and a measured keep-or-drop decision on the isolation forest | B4 |
 | **11 ✅** | **Evaluation on outside data:** (a) CSIC 2010, labelled HTTP requests, with a request-only model, because it has no IPs, status codes or sessions; (b) false-alarm rate of the full model on real, unlabelled access logs; (c) alert volume at realistic attack rates. Reported next to the simulated numbers, whatever they show | A1 A4 A5 A6 A7 B5 |
 | **12 ✅** | **[Write-up of the method](12-method.md):** how shortcut learning inflates intrusion-detection scores and how the stealth probe and ablation test for it, repeated over ten seeds | A5 E4 |
+| **13 ✅** | **[Calibration to one site](13-site-calibration.md):** rate limits for pages and assets learned from an incident budget, automatic icons ignored, models can't alert alone; measured on the unseen half of the real log | E2 E3, E1 in part |
+| 14 | **Live pipeline:** log tailer that survives rotation, bounded queues, batched inference, using a site profile | D1 |
+| 15 | **API, database and dashboard** | D1 C5 |
+| 16 | **Docker Compose, traffic simulator against a real nginx, demo** | B2 D2 D3 |
 
 Neither outside dataset is perfect: CSIC 2010 is itself generated traffic and can't test the behaviour features, and real logs have no labels, so they measure false alarms but not detection. Together they cover what the simulator can't.
 
-### Paused
+### Next: a running service
 
-These turn the detector into a running service. They're real work, but they don't change whether the detection results are believable, so they waited for Step 11. It found the detector needs per-site calibration before a service is worth building (E1–E3).
+Steps 14–16 turn the detector into a running service. They don't change whether the detection results are believable, so they waited for Step 11, and then for the calibration it showed was needed (E1–E3, Step 13).
 
-| What | Fixes |
-|---|---|
-| Async 4-stage pipeline with bounded queues and batched inference; log tailer that survives rotation | D1 |
-| Postgres + FastAPI, live alerts over WebSocket, dashboard | D1 C5 |
-| Docker Compose, traffic simulator against a real nginx, per-endpoint windows, demo | B2 D2 D3 |
-| Retraining from reviewed alerts, with the quality gate and rollback | C6 |
+After that: retraining from reviewed alerts, with the quality gate and rollback (C6).
 
 ## Rules for the work
 

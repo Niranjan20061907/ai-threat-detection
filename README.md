@@ -4,9 +4,9 @@
 
 <a href="https://github.com/Niranjan20061907/ai-threat-detection/actions/workflows/ci.yml"><img src="https://github.com/Niranjan20061907/ai-threat-detection/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
 <img src="https://img.shields.io/badge/python-3.12+-0D1219?style=flat-square&logo=python&logoColor=00FF9C&labelColor=080B10" alt="Python 3.12+" />
-<img src="https://img.shields.io/badge/tests-391_passing-0D1219?style=flat-square&logo=pytest&logoColor=00FF9C&labelColor=080B10" alt="391 tests passing" />
+<img src="https://img.shields.io/badge/tests-417_passing-0D1219?style=flat-square&logo=pytest&logoColor=00FF9C&labelColor=080B10" alt="417 tests passing" />
 <img src="https://img.shields.io/badge/state-Redis-0D1219?style=flat-square&logo=redis&logoColor=00D9FF&labelColor=080B10" alt="Redis" />
-<img src="https://img.shields.io/badge/status-step_12_of_12-0D1219?style=flat-square&labelColor=080B10" alt="Status: step 12 of 12" />
+<img src="https://img.shields.io/badge/status-step_13_done-0D1219?style=flat-square&labelColor=080B10" alt="Status: step 13 done" />
 
 [Build log](docs/README.md) · [Roadmap](docs/ROADMAP.md) · [Architecture](#architecture) · [Progress](#progress) · [Try it](#try-it) · [Design highlights](#design-highlights-so-far) · [Layout](#layout)
 
@@ -18,7 +18,7 @@ A real-time threat detection engine that reads nginx access logs and decides, re
 
 I'm building it **step by step** to learn how ML-based intrusion detection works end to end: log parsing, feature engineering, anomaly detection, async pipelines and real-time alerting.
 
-> **Status:** steps 0–12 are built and tested: parser, rule engine, per-request features, per-IP behaviour, the encoder that turns them into the model's 61-number input, a ~155,000-row labelled dataset built by replaying simulated traffic through that same pipeline, three trained models (random forest, isolation forest, autoencoder), and an ONNX inference engine that runs them without PyTorch and falls back to rules-only mode if they can't be used, plus hardening: capped input sizes, CI, the real client IP behind trusted proxies, and more simulated attack types, and score fusion into one verdict per request, then an evaluation on data my simulator didn't generate, which shows the simulated numbers don't hold (see below), and a [write-up of the method](docs/12-method.md). The live pipeline, API and dashboard are **paused**: the evaluation showed the detector needs per-site calibration first (see the [roadmap](docs/ROADMAP.md)).
+> **Status:** steps 0–13 are built and tested: parser, rule engine, per-request features, per-IP behaviour, the encoder that turns them into the model's 61-number input, a ~155,000-row labelled dataset built by replaying simulated traffic through that same pipeline, three trained models (random forest, isolation forest, autoencoder), and an ONNX inference engine that runs them without PyTorch and falls back to rules-only mode if they can't be used, plus hardening: capped input sizes, CI, the real client IP behind trusted proxies, and more simulated attack types, and score fusion into one verdict per request, then an evaluation on data my simulator didn't generate, which shows the simulated numbers don't hold (see below), a [write-up of the method](docs/12-method.md), and [calibration to one site](docs/13-site-calibration.md), which that evaluation showed was needed. Next: the live pipeline, API and dashboard (see the [roadmap](docs/ROADMAP.md)).
 >
 > **How and why each step was built:** see the [build log](docs/README.md), one page per step.
 
@@ -66,7 +66,8 @@ flowchart LR
 | 10 | Score fusion: one calibrated verdict per request, signature override, inputs chosen by cross-validation | ✅ |
 | 11 | Evaluation on outside data: CSIC 2010 (request-only model), false alarms on real access logs, realistic attack rates | ✅ |
 | 12 | [Write-up](docs/12-method.md): shortcut learning in intrusion detection and how to test for it, over ten seeds | ✅ |
-| paused | Async pipeline, log tailer, Postgres + FastAPI, live alerts, dashboard, Docker, retraining | |
+| 13 | [Site calibration](docs/13-site-calibration.md): rate limits learned from the site's own traffic, models can't alert alone on a new site | ✅ |
+| next | Async pipeline, log tailer, Postgres + FastAPI, live alerts, dashboard, Docker, retraining | |
 
 Known shortcomings and the order they get fixed in: [docs/ROADMAP.md](docs/ROADMAP.md).
 
@@ -78,7 +79,7 @@ python3 -m venv .venv
 .venv/bin/pip install -e . --group dev
 
 .venv/bin/ruff check .                                           # lint (also run in CI)
-.venv/bin/pytest -v                                              # 391 tests
+.venv/bin/pytest -v                                              # 417 tests
 .venv/bin/python -m app scan ../data/sample-logs/sample-access.log
 .venv/bin/python -m app scan access.log --trusted-proxy 10.0.0.0/8     # behind a load balancer
 .venv/bin/python -m app features ../data/sample-logs/sample-access.log --line 15
@@ -146,7 +147,20 @@ These numbers come from **synthetic** traffic and are optimistic: the simulator 
 
 The forest learned facts about my simulated site (script files only came from scanners, most POSTs were brute force), not attacks. Changing only the file type, or only the method, of a normal request removes most of those false alarms. Signature rules stay precise and quiet; the behaviour thresholds and anomaly models only work once fitted to the site they watch. Full numbers, method and caveats: [docs/11-outside-data.md](docs/11-outside-data.md).
 
+## Calibrated to the site (Step 13)
+
+Learned on the first half of that real log, measured on the second, per day:
+
+| | Default: alerts / incidents | With a site profile: alerts / incidents |
+|---|---|---|
+| Rules | 196,090 / 2,648 | 11,689 / 444 |
+| Fused verdict | 32,260 / 10,221 | 7,547 / **295** |
+
+It isn't free: on simulated attacks, the profile lowers the fused verdict's recall from 99.96% to 94.2% and stealth detection from 99.8% to 70.7%, because models may no longer alert alone on a site they weren't trained on. Why I chose that: [docs/13-site-calibration.md](docs/13-site-calibration.md).
+
 ## Design highlights so far
+
+- **Limits come from a budget, not a guess.** Nobody knows their site's normal request rate, but anyone can say how many incidents a day they can handle. Rate limits are the lowest that fit that budget on past traffic. Set at 10 a day, they raised 9.4 and 7.7 on traffic they had never seen.
 
 - **Caught shortcut learning with a targeted probe.** The first random forest scored F1 0.999 on unseen payloads, which was too good. Its top features were session behaviour (error rate, referer), so I tested attackers who browse normally and slip in one payload every few pages. Over ten seeds, forests trained without such attackers catch **1.2%** of those payloads and forests trained with them **98.8%**, while both score **the same 0.999** on an ordinary test set. Stealth recall is now part of the quality gate, so a retrain can't regress silently.
 - **No number is chosen on the test set.** Validation is split off by whole session (rows from one session share window features, so a row-level split leaks). The forest's threshold maximises validation F1; the autoencoder's and isolation forest's are the 99.5th percentile of normal validation traffic, accepting ~0.5% false alarms by design. The robust scaler (median/IQR) is fitted on training rows only.
@@ -191,7 +205,8 @@ backend/
     core/features/signatures.py  scanner and crawler User-Agents
     core/features/extractor.py   29 per-request features
     core/features/stats.py       Shannon entropy
-    core/features/window.py      13 per-IP sliding-window features
+    core/features/window.py      per-IP sliding-window features
+    core/features/path_class.py  page, asset or automatic icon request
     core/features/event_store.py in-memory and Redis history stores
     core/features/aggregator.py  ties store + window maths together
     core/features/encoder.py     features -> 61-number model input
@@ -199,6 +214,7 @@ backend/
     core/detection/severity.py   LOW / MEDIUM / HIGH
     core/detection/inference.py  ONNX inference engine, rules-only fallback
     core/detection/fusion.py     one verdict per request, signature override
+    core/detection/site_profile.py  what's learned from one site's traffic
     __main__.py                  CLI: `scan` and `features` commands
   ml/
     payloads.py                  attack payloads, split train / test
@@ -218,6 +234,7 @@ backend/
     csic.py                      evaluation on CSIC 2010
     transfer.py                  what breaks the transfer to CSIC, 10 seeds
     reallogs.py                  alert volume on a real access log
+    calibrate.py                 learn a site profile, measure it on the rest
   tests/
 .github/workflows/ci.yml         lint + tests on Python 3.12 and 3.14
 data/sample-logs/                hand-labelled sample traffic

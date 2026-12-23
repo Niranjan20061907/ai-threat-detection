@@ -27,7 +27,7 @@ access.log line
 10 Score fusion ───────── rules + forest → one verdict; signatures can't be outvoted
    │
    ▼
-   (live pipeline, API, dashboard: paused)
+   (live pipeline, API, dashboard: next)
 
 Training side:  6 simulated traffic → labelled datasets   7 training + quality gate
 ```
@@ -49,12 +49,13 @@ Training side:  6 simulated traffic → labelled datasets   7 training + quality
 | 10 | [Score fusion](10-score-fusion.md) | One verdict per request; each model has to earn its place, and confirmed signatures can't be outvoted |
 | 11 | [Outside data](11-outside-data.md) | CSIC 2010 and 10.4 million real requests: the simulated numbers don't hold, and why |
 | 12 | [The method](12-method.md) | How a 0.999 score can be wrong, and the four tests that show it |
+| 13 | [Site calibration](13-site-calibration.md) | Rate limits from an incident budget; 10,221 fused incidents a day down to 295, and what that costs |
 
 What's still wrong, and the plan from here: [ROADMAP.md](ROADMAP.md).
 
 ## Principles that run through every step
 
-- **Tests first.** Each step starts with failing tests that describe the behaviour, then the code that makes them pass. 391 tests at Step 12.
+- **Tests first.** Each step starts with failing tests that describe the behaviour, then the code that makes them pass. 417 tests at Step 13.
 - **Hostile input is the normal case.** Attackers control the URL, User-Agent and Referer. Nothing that reads them may crash, loop forever, or grow without bound.
 - **Measure before deciding.** A parser "fast path" was deleted after benchmarking showed a ~10% gain; batching was adopted after measuring a 26× gain.
 - **Distrust good numbers.** An F1 of 0.999 was investigated, not celebrated, and turned out to be shortcut learning (Step 7).
@@ -68,7 +69,7 @@ cd backend
 python3 -m venv .venv
 .venv/bin/pip install -e . --group dev
 
-.venv/bin/pytest                         # 391 tests
+.venv/bin/pytest                         # 417 tests
 .venv/bin/python -m ml.build_dataset     # ~35 s: simulated logs → data/generated/
 .venv/bin/python -m ml.train             # ~20 s: train, evaluate, quality gate → backend/models/
 .venv/bin/python -m ml.fusion            # choose and fit the fused verdict
