@@ -4,9 +4,9 @@
 
 <a href="https://github.com/Niranjan20061907/ai-threat-detection/actions/workflows/ci.yml"><img src="https://github.com/Niranjan20061907/ai-threat-detection/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
 <img src="https://img.shields.io/badge/python-3.12+-0D1219?style=flat-square&logo=python&logoColor=00FF9C&labelColor=080B10" alt="Python 3.12+" />
-<img src="https://img.shields.io/badge/tests-370_passing-0D1219?style=flat-square&logo=pytest&logoColor=00FF9C&labelColor=080B10" alt="370 tests passing" />
+<img src="https://img.shields.io/badge/tests-391_passing-0D1219?style=flat-square&logo=pytest&logoColor=00FF9C&labelColor=080B10" alt="391 tests passing" />
 <img src="https://img.shields.io/badge/state-Redis-0D1219?style=flat-square&logo=redis&logoColor=00D9FF&labelColor=080B10" alt="Redis" />
-<img src="https://img.shields.io/badge/status-step_11_of_12-0D1219?style=flat-square&labelColor=080B10" alt="Status: step 11 of 12" />
+<img src="https://img.shields.io/badge/status-step_12_of_12-0D1219?style=flat-square&labelColor=080B10" alt="Status: step 12 of 12" />
 
 [Build log](docs/README.md) · [Roadmap](docs/ROADMAP.md) · [Architecture](#architecture) · [Progress](#progress) · [Try it](#try-it) · [Design highlights](#design-highlights-so-far) · [Layout](#layout)
 
@@ -18,7 +18,7 @@ A real-time threat detection engine that reads nginx access logs and decides, re
 
 I'm building it **step by step** to learn how ML-based intrusion detection works end to end: log parsing, feature engineering, anomaly detection, async pipelines and real-time alerting.
 
-> **Status:** steps 0–11 are built and tested: parser, rule engine, per-request features, per-IP behaviour, the encoder that turns them into the model's 61-number input, a ~155,000-row labelled dataset built by replaying simulated traffic through that same pipeline, three trained models (random forest, isolation forest, autoencoder), and an ONNX inference engine that runs them without PyTorch and falls back to rules-only mode if they can't be used, plus hardening: capped input sizes, CI, the real client IP behind trusted proxies, and more simulated attack types, and score fusion into one verdict per request, then an evaluation on data my simulator didn't generate, which shows the simulated numbers don't hold (see below). Next: a write-up of the method. The live pipeline, API and dashboard are **paused** until that evaluation is done (see the [roadmap](docs/ROADMAP.md)).
+> **Status:** steps 0–12 are built and tested: parser, rule engine, per-request features, per-IP behaviour, the encoder that turns them into the model's 61-number input, a ~155,000-row labelled dataset built by replaying simulated traffic through that same pipeline, three trained models (random forest, isolation forest, autoencoder), and an ONNX inference engine that runs them without PyTorch and falls back to rules-only mode if they can't be used, plus hardening: capped input sizes, CI, the real client IP behind trusted proxies, and more simulated attack types, and score fusion into one verdict per request, then an evaluation on data my simulator didn't generate, which shows the simulated numbers don't hold (see below), and a [write-up of the method](docs/12-method.md). The live pipeline, API and dashboard are **paused**: the evaluation showed the detector needs per-site calibration first (see the [roadmap](docs/ROADMAP.md)).
 >
 > **How and why each step was built:** see the [build log](docs/README.md), one page per step.
 
@@ -65,7 +65,7 @@ flowchart LR
 | 9 | Hardening: CI, licence, input-length cap, trusted-proxy client IP, circularity experiment, more attack types | ✅ |
 | 10 | Score fusion: one calibrated verdict per request, signature override, inputs chosen by cross-validation | ✅ |
 | 11 | Evaluation on outside data: CSIC 2010 (request-only model), false alarms on real access logs, realistic attack rates | ✅ |
-| 12 | Write-up: shortcut learning in intrusion detection and how to test for it | |
+| 12 | [Write-up](docs/12-method.md): shortcut learning in intrusion detection and how to test for it, over ten seeds | ✅ |
 | paused | Async pipeline, log tailer, Postgres + FastAPI, live alerts, dashboard, Docker, retraining | |
 
 Known shortcomings and the order they get fixed in: [docs/ROADMAP.md](docs/ROADMAP.md).
@@ -78,7 +78,7 @@ python3 -m venv .venv
 .venv/bin/pip install -e . --group dev
 
 .venv/bin/ruff check .                                           # lint (also run in CI)
-.venv/bin/pytest -v                                              # 370 tests
+.venv/bin/pytest -v                                              # 391 tests
 .venv/bin/python -m app scan ../data/sample-logs/sample-access.log
 .venv/bin/python -m app scan access.log --trusted-proxy 10.0.0.0/8     # behind a load balancer
 .venv/bin/python -m app features ../data/sample-logs/sample-access.log --line 15
@@ -127,10 +127,10 @@ Test set: 76,643 requests from separate simulations, with attack payloads never 
 | | Precision | Recall | PR-AUC | False alarms | Stealth attackers¹ | Attacks the rules miss² |
 |---|---|---|---|---|---|---|
 | Rules (Steps 2–4) | 0.998 | 0.942 | 0.955 | 0.06% | 70.6% | — |
-| Random forest | 0.999 | 0.999 | 1.000 | 0.03% | 98.8% | 99.6% |
+| Random forest | 0.999 | 1.000 | 1.000 | 0.04% | 99.0% | 99.7% |
 | Autoencoder | 0.979 | 0.987 | 0.999 | 0.70% | 56.5% | 91.2% |
 | Isolation forest | 0.981 | 0.789 | 0.981 | 0.51% | 0.7% | 51.1% |
-| **Fused verdict** (rules + forest, signature override) | 0.999 | 1.000 | 1.000 | 0.03% | 99.8% | 99.6% |
+| **Fused verdict** (rules + forest, signature override) | 0.999 | 1.000 | 1.000 | 0.02% | 99.8% | 99.6% |
 
 ¹ Payloads from attackers who otherwise browse like a normal user. ² 1,114 test attacks (SQL comments, HTML entities, IPs written in decimal, `https:host` redirects...) that no rule flags.
 
@@ -141,26 +141,27 @@ These numbers come from **synthetic** traffic and are optimistic: the simulator 
 | | Simulated test set | CSIC 2010 (labelled, access-log view) | Real shop log, 10.4M requests (unlabelled) |
 |---|---|---|---|
 | Rules | 0.06% false alarms | 0.00% false alarms, 11.8% recall | 10.1% of requests flagged, 93% by one rate rule |
-| Supervised forest / fused verdict | 0.03% false alarms | **50.9% false alarms** | 2.1% flagged, ~46,000 alerts a day |
+| Supervised forest / fused verdict | 0.02% false alarms (fused) | **28% false alarms, 3–70% over ten seeds** (forest) | 1.5% flagged, ~33,000 alerts or ~10,600 incidents a day |
 | Autoencoder | 0.70% false alarms | 0.61% false alarms, best PR-AUC (trained on CSIC's own normal traffic) | 52% flagged → 0.79% once recalibrated on the site |
 
-The forest learned my simulated site's URL layout (every `.jsp` page looked like a scanner), not attacks. Signature rules stay precise and quiet; the behaviour thresholds and anomaly models only work once fitted to the site they watch. Full numbers, method and caveats: [docs/11-outside-data.md](docs/11-outside-data.md).
+The forest learned facts about my simulated site (script files only came from scanners, most POSTs were brute force), not attacks. Changing only the file type, or only the method, of a normal request removes most of those false alarms. Signature rules stay precise and quiet; the behaviour thresholds and anomaly models only work once fitted to the site they watch. Full numbers, method and caveats: [docs/11-outside-data.md](docs/11-outside-data.md).
 
 ## Design highlights so far
 
-- **Caught shortcut learning with a targeted probe.** The first random forest scored F1 0.999 on unseen payloads, which was too good. Its top features were session behaviour (error rate, referer), so I tested attackers who browse normally and slip in one payload every few pages: recall fell to **68%**, and the isolation forest caught under 1%. The models had learned "noisy session = attack". Adding these stealth attackers to the training data brought the forest to ~95%, and stealth recall is now part of the quality gate so a retrain can't regress silently.
+- **Caught shortcut learning with a targeted probe.** The first random forest scored F1 0.999 on unseen payloads, which was too good. Its top features were session behaviour (error rate, referer), so I tested attackers who browse normally and slip in one payload every few pages. Over ten seeds, forests trained without such attackers catch **1.2%** of those payloads and forests trained with them **98.8%**, while both score **the same 0.999** on an ordinary test set. Stealth recall is now part of the quality gate, so a retrain can't regress silently.
 - **No number is chosen on the test set.** Validation is split off by whole session (rows from one session share window features, so a row-level split leaks). The forest's threshold maximises validation F1; the autoencoder's and isolation forest's are the 99.5th percentile of normal validation traffic, accepting ~0.5% false alarms by design. The robust scaler (median/IQR) is fitted on training rows only.
 - **A quality gate, and a record of every run.** Training exits non-zero unless the forest reaches F1 ≥ 0.80, PR-AUC ≥ 0.85 and stealth recall ≥ 0.80 on the test set; every run appends its parameters and metrics to `runs.jsonl`, and artefacts carry the feature-layout fingerprint.
 
 - **Production runs models without the training stack.** The three models are exported to ONNX and run with onnxruntime (85 MB) instead of PyTorch (634 MB) and scikit-learn. Parity tests show the exported scores match the originals to within 0.000001, and a test runs the engine in a Python process where PyTorch and scikit-learn can't even be imported.
 - **A model problem can't take detection down.** Missing runtime, missing or tampered files (SHA-256 checksums), a stale feature layout, or models that failed the quality gate: the engine refuses to load, says why, and the service keeps detecting with rules alone.
 - **Batching, measured.** Scoring one request per call costs 1.1 ms (about 900 requests per second); batches of 50 cost 42 µs per request, 26× cheaper.
-- **Measured where it breaks, on data I didn't generate.** On CSIC 2010 the simulator-trained forest flags 51% of normal requests; I traced it to the file type in the URL (a fact about my simulated site, not about attacks) before changing anything. On 10.4 million real requests, the rules would raise ~222,000 alerts a day, almost all from one rate threshold. Both results are reported next to the simulated ones instead of being tuned away.
+- **Measured where it breaks, on data I didn't generate.** On CSIC 2010 the simulator-trained forest flags 3–70% of normal requests depending on the seed; I traced it to the file type and the method (facts about my simulated site, not about attacks) by changing one at a time and scoring again. On 10.4 million real requests, the rules would raise ~222,000 alerts a day, almost all from one rate threshold. Both results are reported next to the simulated ones instead of being tuned away.
 - **Checked against data the simulator didn't write.** On the hand-labelled sample, the random forest catches all 21 attacks with 1 false alarm (a browser's automatic `/favicon.ico` 404, behaviour my simulated browsers lack). The autoencoder flags 5 of 11 normal requests, against 0.70% on simulated traffic. That's distribution shift, documented as the main open problem, and I don't tune the simulator to pass this check set.
-- **Each model has to earn its place in the verdict.** Which scores the fused verdict combines was decided by session-grouped cross-validation on validation data, with the rule fixed in advance (the smallest set within 2% of the best log loss). Neither the autoencoder nor the isolation forest earned a place on simulated data, so the verdict is rules + forest; Step 11 re-tests that on outside data. A confirmed critical signature can never be lowered by the models.
-- **Proved the models don't just copy the rules.** Three inputs are the rules' own answers. Retrained without them over three seeds, the forest caught *more* of the attacks the rules miss (94–98.5% vs 82–99.6%) and was more stable, so it no longer reads them; the autoencoder got worse, so it keeps them.
+- **Each model has to earn its place in the verdict.** Which scores the fused verdict combines was decided by session-grouped cross-validation on validation data, with the rule fixed in advance (the smallest set within 2% of the best log loss). Neither the autoencoder nor the isolation forest earned a place on simulated data, so the verdict is rules + forest; on CSIC 2010, though, the autoencoder was the best model. A confirmed critical signature can never be lowered by the models.
+- **Proved the models don't just copy the rules.** Three inputs are the rules' own answers. Retrained without them, the forest caught *more* of the attacks the rules miss on ten of ten seeds (median 99.6% vs 94.3%) and was more stable, so it no longer reads them; the autoencoder got worse, so it keeps them.
 - **Hostile input has a fixed cost.** Fields are capped at 8 KB (nginx's default): a 4 MB log line went from ~800 ms to 5 ms. A cut request is flagged MEDIUM, because padding past an inspection limit is a known way to hide a payload.
 - **X-Forwarded-For is only believed from trusted proxies**, read right to left, so a client can't pick its own IP, and users behind one load balancer are no longer merged into one "brute-force attacker".
+- **A threshold never sits on a score.** Two scripts disagreed about the same model: 8,000 identical requests scored exactly at the threshold, and rounding in the last bit flipped them between runs. Thresholds now lie halfway between two scores.
 - **Tests first.** A hand-labelled log (`data/sample-logs/labels.csv`) is the ground truth every detector is scored against.
 - **The parser never raises.** Logs contain attacker-controlled bytes, so bad lines return `None` instead of crashing a 24/7 pipeline.
 - **Measured before optimising.** A split-based "fast path" was benchmarked at only ~10% faster than the regex (`strptime` takes ~90% of parse time), so it was removed.
@@ -213,7 +214,9 @@ backend/
     benchmark.py                 inference speed by batch size
     ablation.py                  retrain without the rules' own answers
     fusion.py                    choose and fit the fused verdict
+    probe.py                     stealth probe and rule-column ablation, 10 seeds
     csic.py                      evaluation on CSIC 2010
+    transfer.py                  what breaks the transfer to CSIC, 10 seeds
     reallogs.py                  alert volume on a real access log
   tests/
 .github/workflows/ci.yml         lint + tests on Python 3.12 and 3.14

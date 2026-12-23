@@ -24,7 +24,10 @@ access.log line
 8  Inference engine ──── 3 ONNX models → 3 scores (or "rules only" if unavailable)
    │
    ▼
-   (9  score fusion, 10+ live pipeline, API, dashboard: planned)
+10 Score fusion ───────── rules + forest → one verdict; signatures can't be outvoted
+   │
+   ▼
+   (live pipeline, API, dashboard: paused)
 
 Training side:  6 simulated traffic → labelled datasets   7 training + quality gate
 ```
@@ -45,12 +48,13 @@ Training side:  6 simulated traffic → labelled datasets   7 training + quality
 | 9 | [Hardening](09-hardening.md) | Input caps, CI, trusted proxies, more attack types, and proof the forest doesn't copy the rules |
 | 10 | [Score fusion](10-score-fusion.md) | One verdict per request; each model has to earn its place, and confirmed signatures can't be outvoted |
 | 11 | [Outside data](11-outside-data.md) | CSIC 2010 and 10.4 million real requests: the simulated numbers don't hold, and why |
+| 12 | [The method](12-method.md) | How a 0.999 score can be wrong, and the four tests that show it |
 
-What's still wrong, and the plan for Step 12: [ROADMAP.md](ROADMAP.md).
+What's still wrong, and the plan from here: [ROADMAP.md](ROADMAP.md).
 
 ## Principles that run through every step
 
-- **Tests first.** Each step starts with failing tests that describe the behaviour, then the code that makes them pass. 281 tests at Step 8.
+- **Tests first.** Each step starts with failing tests that describe the behaviour, then the code that makes them pass. 391 tests at Step 12.
 - **Hostile input is the normal case.** Attackers control the URL, User-Agent and Referer. Nothing that reads them may crash, loop forever, or grow without bound.
 - **Measure before deciding.** A parser "fast path" was deleted after benchmarking showed a ~10% gain; batching was adopted after measuring a 26× gain.
 - **Distrust good numbers.** An F1 of 0.999 was investigated, not celebrated, and turned out to be shortcut learning (Step 7).
@@ -64,10 +68,12 @@ cd backend
 python3 -m venv .venv
 .venv/bin/pip install -e . --group dev
 
-.venv/bin/pytest                         # 281 tests
+.venv/bin/pytest                         # 391 tests
 .venv/bin/python -m ml.build_dataset     # ~35 s: simulated logs → data/generated/
 .venv/bin/python -m ml.train             # ~20 s: train, evaluate, quality gate → backend/models/
+.venv/bin/python -m ml.fusion            # choose and fit the fused verdict
 .venv/bin/python -m ml.export            # ONNX export + parity check
+.venv/bin/python -m ml.probe             # ~1 min: stealth probe and ablation, 10 seeds
 .venv/bin/python -m ml.benchmark         # inference speed by batch size
 .venv/bin/python -m app scan ../data/sample-logs/sample-access.log
 .venv/bin/python -m app features ../data/sample-logs/sample-access.log --line 15 --models models

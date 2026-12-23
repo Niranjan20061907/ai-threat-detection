@@ -20,7 +20,7 @@ Grouped by what they put at risk, most serious first within each group.
 | A2 | Possible circularity: `attack_pattern_count` gives the models the rules' answer | not yet measured | retrain without it and report the difference | ✅ Step 9 |
 | A3 | Attack types never simulated: open redirect, CRLF injection, file inclusion | the forest misses the hand-written open redirect | add those sessions to the simulator | ✅ Step 9 |
 | A4 | Anomaly thresholds are set on simulated normal traffic | see A1 | recalibrate on each deployment's own normal traffic before the anomaly models may alert | ✅ measured in Step 11 |
-| A5 | Metrics are per request; an analyst deals in incidents | at 0.1% real attack traffic, a 0.45% false-alarm rate is ~4 false alarms per real one | report alert volume per day and per incident at realistic attack rates | per day ✅ Step 11; per incident not yet (Step 12) |
+| A5 | Metrics are per request; an analyst deals in incidents | at 0.1% real attack traffic, a 0.45% false-alarm rate is ~4 false alarms per real one | report alert volume per day and per incident at realistic attack rates | ✅ per day Step 11, per incident Step 12 |
 | A6 | ~22% of simulated traffic is attacks, far above reality | — | report precision at realistic base rates (A5) | ✅ measured in Step 11 |
 | A7 | Simulated browsers lack ordinary behaviour (found in Step 9) | the forest flags a browser's automatic `/favicon.ico` 404 on the hand-labelled sample | find such gaps on public data, not by tuning to the sample | ✅ measured in Step 11 |
 
@@ -30,7 +30,7 @@ Grouped by what they put at risk, most serious first within each group.
 |---|---|---|---|
 | B1 | Behind a proxy or CDN every request has the proxy's IP, so per-IP behaviour merges all users | read the client IP from `X-Forwarded-For`, trusting only configured proxy addresses | ✅ Step 9 |
 | B2 | Distributed attacks (credential stuffing from many IPs) and IPv6 address rotation beat per-IP windows | add per-endpoint and per-/64 windows | paused |
-| B3 | POST bodies aren't in access logs, so body payloads are invisible | out of scope for a log-based detector; state it clearly | README |
+| B3 | POST bodies aren't in access logs, so body payloads are invisible | out of scope for a log-based detector; state it clearly | ✅ Step 12 |
 | B4 | No score fusion: three scores, no verdict | one calibrated verdict with a signature override | ✅ Step 10 |
 | B5 | The autoencoder and isolation forest add nothing to the fused verdict **on simulated data** (found in Step 10), where the forest is near perfect | re-test whether they earn a place on outside data | ✅ measured in Step 11 |
 
@@ -58,10 +58,10 @@ Grouped by what they put at risk, most serious first within each group.
 
 | # | Shortcoming | Evidence | Fix | Where |
 |---|---|---|---|---|
-| E1 | The supervised forest learned my simulated site's URL layout, not attacks | on CSIC 2010 it flags 51% of normal requests, every plain `.jsp` page | train on the deployment's own traffic, or on request content only; never ship a forest trained on one site to another | paused |
+| E1 | The supervised forest learned my simulated site's layout and methods, not attacks | on CSIC 2010 it flags 3–70% of normal requests depending on the seed (median 28%), driven by the file type; without layout columns still 26%, driven by the POST method | train on the deployment's own traffic; dropping columns alone isn't enough; never ship a forest trained on one site to another | paused |
 | E2 | The rate rule's 100-a-minute limit doesn't fit a real shop | 9.4% of a real shop's requests flagged: browsers loading product images, carrier NAT | rate limits per path class with static assets counted apart; off until the site's baseline is known | paused |
 | E3 | Error-rate rule fires on automatic icon requests | `/favicon.ico`, `/apple-touch-icon*.png` 404s on the real log | leave known browser-automatic paths out of the error ratio | paused |
-| E4 | 40% of CSIC attacks are only in POST bodies, which access logs never show | CSIC 2010 | state it as a scope limit; body inspection needs a WAF or app hook | Step 12 write-up |
+| E4 | 40% of CSIC attacks are only in POST bodies, which access logs never show | CSIC 2010 | state it as a scope limit; body inspection needs a WAF or app hook | ✅ stated in [Step 12](12-method.md#scope-and-limits) |
 
 ## The plan
 
@@ -72,7 +72,7 @@ Revised after Step 9. Every ML number so far comes from data my own simulator ge
 | **9 ✅** | **Hardening:** CI + ruff, licence, input-length cap, trusted-proxy client IP, the circularity experiment, open-redirect / CRLF / file-inclusion sessions | A2 A3 B1 C1–C4 |
 | **10 ✅** | **Score fusion, kept small:** a calibrated combination fitted on validation data, a signature override, and a measured keep-or-drop decision on the isolation forest | B4 |
 | **11 ✅** | **Evaluation on outside data:** (a) CSIC 2010, labelled HTTP requests, with a request-only model, because it has no IPs, status codes or sessions; (b) false-alarm rate of the full model on real, unlabelled access logs; (c) alert volume at realistic attack rates. Reported next to the simulated numbers, whatever they show | A1 A4 A5 A6 A7 B5 |
-| 12 | **Write-up of the method:** how shortcut learning inflates intrusion-detection scores and how the stealth probe and ablation test for it | — |
+| **12 ✅** | **[Write-up of the method](12-method.md):** how shortcut learning inflates intrusion-detection scores and how the stealth probe and ablation test for it, repeated over ten seeds | A5 E4 |
 
 Neither outside dataset is perfect: CSIC 2010 is itself generated traffic and can't test the behaviour features, and real logs have no labels, so they measure false alarms but not detection. Together they cover what the simulator can't.
 
