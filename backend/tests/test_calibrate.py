@@ -3,6 +3,7 @@
 import json
 
 import numpy as np
+import pytest
 from ml.calibrate import learn_limit
 from ml.calibrate import main as calibrate_main
 
@@ -41,5 +42,8 @@ def test_calibrate_learns_on_the_first_half_only(setup, capsys):  # noqa: F811
     saved = json.loads(report.read_text())
     assert saved["measured_lines"] == 300
     assert saved["rules_fired"]["with profile"]["RATE_ANOMALY"] == 200
+    per_day = saved["incidents_per_day_by_rule"]            # one burst from one client
+    assert per_day["RATE_ANOMALY, pages"] * saved["measured_days"] == pytest.approx(1)
+    assert "RATE_ANOMALY, assets" not in per_day
     assert "9.9.9" not in report.read_text() + profile.read_text()   # no IPs
     assert "with profile" in capsys.readouterr().out

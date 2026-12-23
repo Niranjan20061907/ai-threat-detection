@@ -153,6 +153,19 @@ def main(argv: list[str] | None = None) -> int:
         if a or b:
             print(f"  {name:<26}{a:>12,}{b:>14,}")
 
+    # With the profile: which rules the remaining incidents come from, and
+    # whether each rate limit kept to its budget on lines it never saw.
+    mask = after["rules_mask"].astype(int)
+    hits = {name: (mask >> bit & 1).astype(bool) & second for bit, name in enumerate(RULE_NAMES)}
+    rate = hits.pop("RATE_ANOMALY")
+    hits |= {"RATE_ANOMALY, pages": rate & ~asset, "RATE_ANOMALY, assets": rate & asset}
+    report["incidents_per_day_by_rule"] = by_rule = {
+        name: count_incidents(before["client"], before["time"], hit) / test_days
+        for name, hit in hits.items() if hit.any()}
+    print("\n  incidents per day with the profile, by rule:")
+    for name, per_day in sorted(by_rule.items(), key=lambda item: -item[1]):
+        print(f"  {name:<26}{per_day:>12,.1f}")
+
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(json.dumps(report, indent=2) + "\n")
     print(f"\nsaved {args.profile} and {args.out}")
