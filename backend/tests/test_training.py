@@ -200,3 +200,24 @@ def test_autoencoder_threshold_matches_its_definition(data_dir, tmp_path):
     # With ~400 normal validation rows here one row is ~0.25%, and >= counts
     # the row AT the threshold too, so allow about one row either side.
     assert 0.002 <= t["autoencoder"]["val_normal_above"] <= 0.008
+
+
+def test_threshold_is_never_exactly_on_a_score():
+    # A forest sums its trees across threads, so the same row can differ in the
+    # last bit between calls. With the threshold ON a score, identical rows
+    # flip between normal and attack; halfway to the next score, they can't.
+    y = np.array([0, 0, 0, 1, 1, 1])
+    scores = np.array([0.1, 0.1, 0.4, 0.8, 0.8, 0.9])
+    t = best_f1_threshold(y, scores)
+    assert t == pytest.approx(0.6)
+    wobble = scores + np.array([1, -1, 1, -1, 1, -1]) * 4e-16
+    assert ((wobble >= t) == (scores >= t)).all()
+
+
+def test_threshold_treats_rounding_differences_as_the_same_score():
+    y = np.array([0, 1, 1])
+    assert best_f1_threshold(y, np.array([0.2, 0.8 - 4e-16, 0.8])) == pytest.approx(0.5)
+
+
+def test_threshold_when_everything_should_be_flagged():
+    assert best_f1_threshold(np.array([1, 1]), np.array([0.5, 0.7])) <= 0.5

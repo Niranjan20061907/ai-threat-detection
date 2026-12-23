@@ -49,12 +49,23 @@ def evaluate(y: np.ndarray, scores: np.ndarray, threshold: float) -> Metrics:
                    (tp + tn) / len(y), pr_auc)
 
 
+_SAME_SCORE = 1e-9   # scores closer than this differ only by rounding
+
+
 def best_f1_threshold(y: np.ndarray, scores: np.ndarray) -> float:
     """
     The score cut-off with the best F1. Call it on VALIDATION data only:
     choosing a threshold on the test set is tuning on the exam answers.
+
+    The result lies halfway between the best cut-off and the next lower score,
+    never ON a score. A forest adds up its trees across threads, so the same
+    row can differ in the last bit from call to call, and rows sitting exactly
+    on the threshold would flip between normal and attack.
     """
+    scores = np.asarray(scores, dtype=np.float64)
     precision, recall, thresholds = precision_recall_curve(y, scores)
     p, r = precision[:-1], recall[:-1]
     f1 = np.divide(2 * p * r, p + r, out=np.zeros_like(p), where=(p + r) > 0)
-    return float(thresholds[int(np.argmax(f1))])
+    chosen = float(thresholds[int(np.argmax(f1))])
+    below = scores[scores < chosen - _SAME_SCORE]
+    return (chosen + float(below.max())) / 2 if len(below) else chosen - _SAME_SCORE
