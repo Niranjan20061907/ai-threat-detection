@@ -22,7 +22,9 @@ per-request is printed or saved: only counts and path patterns, with
 digits masked and query strings dropped.
 
 Every line goes through the production code path: parse_line, the per-IP
-windows, the rules, the exported ONNX models and the fused verdict.
+windows, the rules, the exported ONNX models and the fused verdict. With
+--workers N the log is split by client IP over N processes: the windows are
+per IP, so the result is the same as a single pass.
 """
 
 import argparse
@@ -30,7 +32,9 @@ import asyncio
 import json
 import re
 import sys
+import zlib
 from collections import Counter
+from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 import numpy as np
@@ -77,15 +81,18 @@ def count_incidents(clients: np.ndarray, times: np.ndarray, flagged: np.ndarray,
     return 1 + int(((np.diff(c) != 0) | (np.diff(t) > gap)).sum())
 
 
-async def _scan(path: Path, limit: int | None, engine) -> dict:
+async def _scan(path: Path, limit: int | None, models: Path, worker: int,
+                workers: int) -> dict:
+    """Score the lines of the clients that belong to this worker, in log order."""
+    engine, _ = load_engine(models)
     aggregator = WindowAggregator(InMemoryEventStore())
     rules = RuleEngine()
-    out: dict[str, list] = {k: [] for k in ("rule", "fused", "bot", "status", "pattern",
-                                            "random_forest", "autoencoder",
+    out: dict[str, list] = {k: [] for k in ("line", "rule", "fused", "bot", "status",
+                                            "pattern", "random_forest", "autoencoder",
                                             "isolation_forest", "client", "time")}
     client_ids: dict[str, int] = {}     # IP -> number, in memory only, never saved
+    pattern_ids: dict[str, int] = {}
     fired: Counter[str] = Counter()
-    first_ts = last_ts = None
     lines = 0
     vectors, rule_chunk = [], []
 
@@ -102,32 +109,63 @@ async def _scan(path: Path, limit: int | None, engine) -> dict:
         rule_chunk.clear()
 
     with path.open(encoding="utf-8", errors="replace") as f:
-        for line in f:
-            if limit is not None and lines >= limit:
+        for number, line in enumerate(f):
+            if limit is not None and number >= limit:
                 break
+            if zlib.crc32(line.split(" ", 1)[0].encode()) % workers != worker:
+                continue
             lines += 1
             entry = parse_line(line)
             if entry is None:
                 continue
-            behaviour = await aggregator.observe(entry, request_id=str(lines))
-            first_ts = first_ts or entry.timestamp
-            last_ts = entry.timestamp
+            behaviour = await aggregator.observe(entry, request_id=str(number))
             vectors.append(encode(extract_request_features(entry), behaviour))
             result = rules.score(entry, behaviour=behaviour)
-            rule_score = result.score
             fired.update({m.rule for m in result.matches})
-            rule_chunk.append(rule_score)
-            out["rule"].append(rule_score)
+            rule_chunk.append(result.score)
+            out["line"].append(number)
+            out["rule"].append(result.score)
             out["status"].append(entry.status_code // 100)
-            out["pattern"].append(path_pattern(entry.path))
+            pattern = path_pattern(entry.path)
+            out["pattern"].append(pattern_ids.setdefault(pattern, len(pattern_ids)))
             out["client"].append(client_ids.setdefault(entry.ip, len(client_ids)))
             out["time"].append(entry.timestamp.timestamp())
             if len(vectors) >= CHUNK:
                 flush()
     flush()
-    days = max((last_ts - first_ts).total_seconds() / 86400, 1 / 86400) if first_ts else 1.0
-    return {"lines": lines, "days": days, "fired": fired,
-            **{k: np.asarray(v) for k, v in out.items()}}
+    return {"lines": lines, "fired": fired, "patterns": list(pattern_ids),
+            "columns": {k: np.asarray(v) for k, v in out.items()}}
+
+
+def _scan_part(args: tuple) -> dict:
+    return asyncio.run(_scan(*args))
+
+
+def scan(path: Path, limit: int | None, models: Path, workers: int) -> dict:
+    """Score the whole log and put the workers' rows back in log order."""
+    jobs = [(path, limit, models, w, workers) for w in range(workers)]
+    if workers == 1:
+        parts = [_scan_part(jobs[0])]
+    else:
+        with ProcessPoolExecutor(workers) as pool:
+            parts = list(pool.map(_scan_part, jobs))
+    names: dict[str, int] = {}
+    for w, part in enumerate(parts):    # renumber, so numbers mean the same in every part
+        ids = np.array([names.setdefault(p, len(names)) for p in part["patterns"]], dtype=int)
+        columns = part["columns"]
+        columns["pattern"] = ids[columns["pattern"].astype(int)]
+        columns["client"] = columns["client"] * workers + w
+    order = np.argsort(np.concatenate([p["columns"]["line"] for p in parts]))
+    r = {k: np.concatenate([p["columns"][k] for p in parts])[order]
+         for k in parts[0]["columns"]}
+    seconds = float(r["time"][-1] - r["time"][0]) if len(order) else 0.0
+    return {**r, "lines": sum(p["lines"] for p in parts), "days": max(seconds, 1) / 86400,
+            "fired": sum((p["fired"] for p in parts), Counter()), "pattern_names": list(names)}
+
+
+def _ranked(counts: Counter) -> list[tuple[str, int]]:
+    """Most common first; ties by name, so the order never depends on the workers."""
+    return sorted(counts.items(), key=lambda item: (-item[1], item[0]))
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -136,6 +174,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("log", type=Path)
     parser.add_argument("--models", type=Path, default=DEFAULT_OUT)
     parser.add_argument("--limit", type=int, default=None, help="read at most N lines")
+    parser.add_argument("--workers", type=int, default=1, help="processes to split the log over")
     parser.add_argument("--out", type=Path, default=DEFAULT_RESULT)
     args = parser.parse_args(argv)
 
@@ -144,7 +183,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"error: need exported models with a fusion: {reason}", file=sys.stderr)
         return 2
 
-    r = asyncio.run(_scan(args.log, args.limit, engine))
+    r = scan(args.log, args.limit, args.models, max(args.workers, 1))
     n = len(r["rule"])
     print(f"{r['lines']} lines, {n} parsed, spanning {r['days']:.2f} days")
     if n == 0:
@@ -175,11 +214,12 @@ def main(argv: list[str] | None = None) -> int:
               f"{model_only if name != 'rules' else '':>14}")
 
     print("\nRules that fired (a request can match several):")
-    for rule, count in r["fired"].most_common():
+    for rule, count in _ranked(r["fired"]):
         print(f"  {rule:<22} {count:>9,}  {count / n:.3%} of requests")
 
     model_only = flags["fused verdict"] & ~rule_flagged
-    top = Counter(r["pattern"][model_only].tolist()).most_common(15)
+    top = _ranked(Counter({r["pattern_names"][i]: count for i, count in
+                           Counter(r["pattern"][model_only].tolist()).items()}))[:15]
     print(f"\nFused alerts with no rule fired: {int(model_only.sum()):,} "
           f"({model_only.mean():.2%} of requests), the upper bound on false alarms")
     if model_only.any():
@@ -210,7 +250,7 @@ def main(argv: list[str] | None = None) -> int:
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(json.dumps({
         "lines": r["lines"], "parsed": n, "days": r["days"], "alerts": alerts,
-        "rules_fired": dict(r["fired"].most_common()), "model_only_top_patterns": top,
+        "rules_fired": dict(_ranked(r["fired"])), "model_only_top_patterns": top,
         "recalibration": recal,
     }, indent=2) + "\n")
     print(f"saved {args.out}")

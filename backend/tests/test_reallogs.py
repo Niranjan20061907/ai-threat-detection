@@ -109,3 +109,15 @@ def test_reallogs_refuses_missing_models(setup, capsys):
     assert reallogs_main([str(setup / "access.log"), "--models",
                           str(setup / "nope")]) == 2
     assert "error" in capsys.readouterr().err
+
+
+def test_splitting_the_log_by_client_changes_nothing(setup, capsys):
+    # The behaviour windows are per IP, so clients can be scored in separate
+    # processes. The report has to be identical to a single pass.
+    reports = []
+    for workers in ("1", "3"):
+        out = setup / f"w{workers}.json"
+        assert reallogs_main([str(setup / "access.log"), "--models", str(setup / "models"),
+                              "--workers", workers, "--out", str(out)]) == 0
+        reports.append(json.loads(out.read_text()))
+    assert reports[0] == reports[1]
