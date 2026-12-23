@@ -33,7 +33,9 @@ Every model **at its threshold maps to 0**, above it is positive, below negative
 
 A logistic regression learns one weight per input plus an intercept and outputs a probability of attack. It's fitted on the **validation** rows, not the training rows. The models were trained on the training rows, so their scores there are over-confident, and the fusion would learn to trust them too much. This is called stacking.
 
-The fitted weights: **forest +2.15, rules +0.98, intercept +0.02**.
+The fitted weights: **forest +2.01, rules +1.78, intercept −0.53**.
+
+(Refitted in Step 12, after a fix to how the forest's threshold is set. The numbers on this page are the refitted ones; the choice of inputs didn't change.)
 
 ### 3. The signature override
 
@@ -45,9 +47,9 @@ Three candidate sets, compared by 5-fold cross-validation **on validation rows, 
 
 | Candidate | Cross-validated log loss |
 |---|---|
-| **rules + forest** | **0.0016 ← chosen** |
-| rules + forest + autoencoder | 0.0017 |
-| rules + all three | 0.0017 |
+| **rules + forest** | **0.00162 ← chosen** |
+| rules + forest + autoencoder | 0.00165 |
+| rules + all three | 0.00164 |
 
 So neither the autoencoder nor the isolation forest is in the verdict.
 
@@ -60,13 +62,13 @@ Test set: 76,643 requests, separate simulations, unseen payloads. Fused verdicts
 | | Precision | Recall | False alarms | Stealth attackers | Rule misses caught |
 |---|---|---|---|---|---|
 | Rules alone | 0.998 | 0.942 | 0.06% | 70.6% | — |
-| Forest alone | 0.999 | 0.999 | 0.03% | 98.8% | 99.6% |
-| **Fused (rules + forest + override)** | **0.999** | **1.000** | **0.03%** | **99.8%** | **99.6%** |
-| Fused, without the override | 0.999 | 0.999 | 0.03% | 99.0% | 99.6% |
+| Forest alone | 0.999 | 1.000 | 0.04% | 99.0% | 99.7% |
+| **Fused (rules + forest + override)** | **0.999** | **1.000** | **0.02%** | **99.8%** | **99.6%** |
+| Fused, without the override | 0.999 | 0.999 | 0.02% | 99.0% | 99.6% |
 
-The override changed 311 test scores and raised stealth recall from 99.0% to 99.8% without adding false alarms.
+The override changed 309 test scores and raised stealth recall from 99.0% to 99.8% without adding false alarms.
 
-**On the hand-labelled sample** (32 lines my simulator didn't write): the fused verdict catches **all 21 attacks, all HIGH**. The only false alarm is still the favicon request from Step 9, now at 0.54 (MEDIUM); the other 10 normal requests are LOW. The override didn't trigger here: the models already agreed with every critical rule.
+**On the hand-labelled sample** (32 lines my simulator didn't write): the fused verdict catches **all 21 attacks, all HIGH**. All 11 normal requests are LOW. The favicon request from Step 9 isn't solved, though: it scores 0.465, just under the line (0.54 before the refit), and the forest alone still flags it. The override didn't trigger here: the models already agreed with every critical rule.
 
 ## How it's tested
 
