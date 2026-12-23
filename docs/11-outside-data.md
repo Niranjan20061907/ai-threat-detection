@@ -13,6 +13,8 @@ Two outside sources, each covering what the other can't:
 | Measures | detection **and** false alarms | false alarms and alert volume only |
 | Can't test | IPs, sessions, status codes, times: no behaviour features | detection: nobody labelled the attacks |
 
+> **Corrected in Step 12.** The first version of this page reported one training run of the simulator-trained forest. Repeating it over ten seeds showed that run wasn't typical, and that one of its numbers came from a bug: the threshold sat exactly on a score shared by thousands of identical rows, so they flipped at random. The tables and points 1 and 2 below are the corrected ones; [what was wrong](#what-i-got-wrong-the-first-time) is at the end of Part A.
+
 ## Part A: CSIC 2010
 
 ### The dataset
@@ -60,19 +62,32 @@ cd backend && .venv/bin/python -m ml.csic
 | | Precision | Recall | PR-AUC | False alarms |
 |---|---|---|---|---|
 | Rules | 1.000 | 0.118 | 0.480 | 0.00% (0 of 36,000) |
-| Simulator-trained forest | 0.474 | 0.659 | 0.434 | **50.94%** |
-| ↳ without site-layout columns (diagnostic) | 0.528 | 0.060 | 0.518 | 3.72% |
+| Simulator-trained forest² | 0.469 | 0.681 | 0.434 | **53.72%** |
+| ↳ without site-layout columns (diagnostic)² | 0.576 | 0.551 | 0.518 | 28.24% |
 | Autoencoder, trained on CSIC normal | **0.979** | 0.410 | **0.775** | 0.61% |
 | Isolation forest, trained on CSIC normal | 0.947 | 0.129 | 0.646 | 0.51% |
 | CSIC-trained forest (upper bound) | 0.688 | 0.804 | 0.888 | 25.36% |
+
+² One run (seed 0), and these two rows vary a lot between runs. Use the ten-seed table instead:
+
+```bash
+.venv/bin/python -m ml.transfer        # ten seeds, about a minute
+```
+
+| Simulator-trained forest, 10 seeds | Recall: median (range) | False alarms: median (range) |
+|---|---|---|
+| All 25 columns | 9.7% (4.0–93.1%) | 27.8% (2.8–70.0%) |
+| Without site-layout columns | 49.2% (48.5–57.6%) | 25.9% (25.9–28.4%) |
+
+The autoencoder is stable by comparison: over ten seeds its recall is 40.2–41.6%, false alarms 0.37–0.61% and PR-AUC 0.723–0.775. The run in the table above has its best PR-AUC and its worst false-alarm rate.
 
 **With POST bodies** (upper bound):
 
 | | Precision | Recall | PR-AUC | False alarms |
 |---|---|---|---|---|
 | Rules | 1.000 | 0.235 | 0.549 | 0.00% |
-| Simulator-trained forest | 0.447 | 0.345 | 0.437 | 29.66% |
-| ↳ without site-layout columns (diagnostic) | 0.542 | 0.126 | 0.549 | 7.43% |
+| Simulator-trained forest² | 0.452 | 0.385 | 0.437 | 32.44% |
+| ↳ without site-layout columns (diagnostic)² | 0.597 | 0.440 | 0.549 | 20.69% |
 | Autoencoder, trained on CSIC normal | **0.988** | 0.580 | **0.887** | 0.49% |
 | Isolation forest, trained on CSIC normal | 0.969 | 0.233 | 0.762 | 0.52% |
 | CSIC-trained forest (upper bound) | 0.896 | 0.773 | 0.945 | 6.26% |
@@ -82,7 +97,7 @@ cd backend && .venv/bin/python -m ml.csic
 | | 1% attacks | 0.1% attacks | False alarms per 1M requests |
 |---|---|---|---|
 | Rules | 100%¹ | 100%¹ | 0¹ |
-| Simulator-trained forest | 1.3% | 0.1% | 509,417 |
+| Simulator-trained forest² | 1.3% | 0.1% | 537,194 |
 | Autoencoder (CSIC normal) | 40.5% | 6.3% | 6,083 |
 | Isolation forest (CSIC normal) | 20.5% | 2.5% | 5,056 |
 | CSIC-trained forest (upper bound) | 3.1% | 0.3% | 253,583 |
@@ -91,11 +106,22 @@ cd backend && .venv/bin/python -m ml.csic
 
 ### What it means
 
-**1. The simulator-trained forest does not transfer.** It flags half of CSIC's normal requests. I traced why before changing anything: it flags **every one of the 10,000 plain `.jsp` page requests**, and only 4% of the same pages when they have parameters. My simulated site serves no `.jsp` pages; in the simulator only scanners ask for them. So the forest learned "*a `.jsp` file means a scanner*". That's a fact about **my site's URL layout**, not about attacks, and its top features (path entropy, file type, path length) say the same.
+**1. The simulator-trained forest does not transfer, and how it fails is down to luck.** Every one of the ten forests scores near-perfectly on simulated traffic. On CSIC, they flag anywhere from 3% to 70% of normal requests. None is usable: the ones with few false alarms catch only 4–6% of the attacks, and the ones that catch most attacks flag more than half of normal traffic.
+
+One cause is the **file type in the URL**. In the simulator's training data, all 4,381 requests for a script file (`.php`, `.jsp`...) are attacks, because my simulated site serves none. That's a fact about **my site's URL layout**, not about attacks. To test it as a cause, I took CSIC's 18,000 normal requests for plain script pages, changed only the file-type columns to say `.html`, and scored them again:
+
+| Plain script pages flagged, 10 seeds | Median | Range |
+|---|---|---|
+| As they are (`.jsp`) | 55.6% | 5.6–100% |
+| Same requests, relabelled `.html` | 0.0% | 0–55.6% |
+
+So the file type drives most of these false alarms, but how heavily a forest leans on it depends on the seed, and in one of the ten it wasn't the whole story.
 
 This is **shortcut learning**: the model found a feature that separates the classes *in the training data* for a reason that won't hold anywhere else. The simulated test set couldn't reveal it, because it was generated with the same site layout.
 
-**2. Removing the shortcut doesn't rescue it.** The diagnostic forest, trained without the nine site-layout columns (path length, depth, entropy and the six file-type flags), cuts false alarms from 51% to 3.7%, but recall falls to 6%. What the simulator taught about payloads covers only a small slice of CSIC's anomalies, most of which aren't classic injection strings. This diagnostic was added *after* seeing the first result, so it explains the failure; it isn't a tuned result.
+**2. Removing that shortcut exposed a second one.** Without the nine site-layout columns (path length, depth, entropy and the six file-type flags), the forest catches about half of CSIC's attacks but still flags 26% of normal requests. Most of those are **POST requests: all 8,000 normal ones, on every seed.** Changed to GET and nothing else, **none** are flagged. In the simulator 71% of POSTs are attacks, mostly brute-force logins, so the forest learned "POST means attack". The same goes for its recall: it flags every attack POST too, and 38% of CSIC's attacks are POSTs. Leaving POSTs out, it catches 17.7% of attacks (median) at 4.8% false alarms.
+
+Both diagnostics were added *after* seeing the first result, so they explain the failure; they aren't tuned results.
 
 **3. Anomaly models trained on the site's own normal traffic do best.** The autoencoder, trained only on CSIC's normal requests, has the best precision and PR-AUC of anything deployable: 0.775 in the access-log view and 0.887 with bodies, at about 0.5% false alarms. This is the model the Step 10 fusion left out, because on simulated data it added nothing. On outside data, it's the one that works. That matches roadmap items A4 and B5: anomaly models must be fitted to each deployment's own normal traffic.
 
@@ -110,6 +136,15 @@ This is **shortcut learning**: the model found a feature that separates the clas
 - **CSIC is generated traffic too.** It's someone else's generator, so it tests transfer, but it isn't real.
 - **Only 25 of my 61 columns can be tested.** Nothing here tests the behaviour features (rates, error ratios, rhythm), which is where my simulated stealth-attacker results came from.
 - I haven't reproduced published CSIC results; split rules and features differ between papers, so the numbers aren't directly comparable.
+
+### What I got wrong the first time
+
+The first version of this page said two things that don't hold:
+
+- *"It flags half of CSIC's normal requests, every plain `.jsp` page."* True of seed 0, the only one I ran. Over ten seeds the median is 28% and the range is 3–70%.
+- *"Without the layout columns, false alarms fall to 3.7% and recall to 6%."* That came from a **bug**. The threshold was set exactly on one of the forest's scores, and 8,000 identical CSIC rows had that score. The forest adds up its trees across threads, so the last bit of a score can change between calls, and those rows flipped between "normal" and "attack" from one call to the next. The same model gave 25.9% or 3.7% depending on the call. I found it because two scripts disagreed on the same seed.
+
+The fix: a threshold now lies halfway between two scores, never on one, with tests that fail on the old code. The shipped forest's threshold moved from 0.552 to 0.521; its simulated results barely changed (see [Step 10](10-score-fusion.md)).
 
 ## Part B: Real access logs
 
