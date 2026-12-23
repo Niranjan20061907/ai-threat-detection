@@ -40,7 +40,8 @@ from pathlib import Path
 import numpy as np
 
 from app.core.detection.inference import load_engine
-from app.core.detection.rules import RuleEngine
+from app.core.detection.rules import DEFAULT_BEHAVIOUR_RULES, DEFAULT_RULES, RuleEngine
+from app.core.detection.site_profile import SiteProfile
 from app.core.features.aggregator import WindowAggregator
 from app.core.features.encoder import ENCODED_FEATURE_NAMES, encode
 from app.core.features.event_store import InMemoryEventStore
@@ -52,6 +53,9 @@ DEFAULT_RESULT = DEFAULT_OUT / "reallogs.json"
 CHUNK = 20_000
 FUSED_ALERT = 0.5
 INCIDENT_GAP_SECONDS = 30 * 60
+MODEL_COLUMNS = ("fused", "bot", "random_forest", "autoencoder", "isolation_forest")
+RULE_NAMES = (*(r.name for r in (*DEFAULT_RULES, *DEFAULT_BEHAVIOUR_RULES)), "OVERSIZED_REQUEST")
+RULE_BITS = {name: i for i, name in enumerate(RULE_NAMES)}
 _DIGITS = re.compile(r"\d+")
 _BOT = ENCODED_FEATURE_NAMES.index("is_known_bot")
 ANOMALY_MODELS = ("autoencoder", "isolation_forest")
@@ -81,15 +85,20 @@ def count_incidents(clients: np.ndarray, times: np.ndarray, flagged: np.ndarray,
     return 1 + int(((np.diff(c) != 0) | (np.diff(t) > gap)).sum())
 
 
-async def _scan(path: Path, limit: int | None, models: Path, worker: int,
-                workers: int) -> dict:
-    """Score the lines of the clients that belong to this worker, in log order."""
-    engine, _ = load_engine(models)
-    aggregator = WindowAggregator(InMemoryEventStore())
-    rules = RuleEngine()
+async def _scan(path: Path, limit: int | None, models: Path | None, worker: int,
+                workers: int, profile: SiteProfile | None = None) -> dict:
+    """
+    Score the lines of the clients that belong to this worker, in log order.
+    models=None runs the rules only.
+    """
+    engine = load_engine(models)[0] if models is not None else None
+    aggregator = WindowAggregator(InMemoryEventStore(),
+                                  profile.asset_prefixes if profile else ())
+    rules = RuleEngine(profile=profile)
     out: dict[str, list] = {k: [] for k in ("line", "rule", "fused", "bot", "status",
                                             "pattern", "random_forest", "autoencoder",
-                                            "isolation_forest", "client", "time")}
+                                            "isolation_forest", "client", "time",
+                                            "rules_mask", "is_asset", "pages_1m", "assets_1m")}
     client_ids: dict[str, int] = {}     # IP -> number, in memory only, never saved
     pattern_ids: dict[str, int] = {}
     fired: Counter[str] = Counter()
@@ -119,10 +128,16 @@ async def _scan(path: Path, limit: int | None, models: Path, worker: int,
             if entry is None:
                 continue
             behaviour = await aggregator.observe(entry, request_id=str(number))
-            vectors.append(encode(extract_request_features(entry), behaviour))
+            if engine is not None:
+                vectors.append(encode(extract_request_features(entry), behaviour))
             result = rules.score(entry, behaviour=behaviour)
             fired.update({m.rule for m in result.matches})
-            rule_chunk.append(result.score)
+            if engine is not None:
+                rule_chunk.append(result.score)
+            out["rules_mask"].append(sum(1 << RULE_BITS[m.rule] for m in result.matches))
+            out["is_asset"].append(behaviour.is_asset)
+            out["assets_1m"].append(behaviour.asset_count_1m)
+            out["pages_1m"].append(behaviour.req_count_1m - behaviour.asset_count_1m)
             out["line"].append(number)
             out["rule"].append(result.score)
             out["status"].append(entry.status_code // 100)
@@ -134,16 +149,18 @@ async def _scan(path: Path, limit: int | None, models: Path, worker: int,
                 flush()
     flush()
     return {"lines": lines, "fired": fired, "patterns": list(pattern_ids),
-            "columns": {k: np.asarray(v) for k, v in out.items()}}
+            "columns": {k: np.asarray(v)
+                        for k, v in out.items() if engine is not None or k not in MODEL_COLUMNS}}
 
 
 def _scan_part(args: tuple) -> dict:
     return asyncio.run(_scan(*args))
 
 
-def scan(path: Path, limit: int | None, models: Path, workers: int) -> dict:
+def scan(path: Path, limit: int | None, models: Path | None, workers: int,
+         profile: SiteProfile | None = None) -> dict:
     """Score the whole log and put the workers' rows back in log order."""
-    jobs = [(path, limit, models, w, workers) for w in range(workers)]
+    jobs = [(path, limit, models, w, workers, profile) for w in range(workers)]
     if workers == 1:
         parts = [_scan_part(jobs[0])]
     else:
