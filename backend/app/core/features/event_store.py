@@ -52,7 +52,7 @@ class InMemoryEventStore:
         del history[:first_kept]                             # drop too-old events
         del history[:-self._max_events]                      # drop beyond the cap (oldest first)
 
-        return [e for e in history if cutoff < e.ts <= event.ts]
+        return history[:bisect.bisect_right(history, event.ts, key=lambda e: e.ts)]
 
     def _forget_idle(self, now: float) -> None:
         """What Redis does with EXPIRE; without it a live service grows for ever."""

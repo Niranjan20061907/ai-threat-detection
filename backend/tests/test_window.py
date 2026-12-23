@@ -9,6 +9,9 @@ Three layers, tested separately:
 """
 
 import itertools
+import random
+import statistics
+from itertools import pairwise
 
 import fakeredis
 import pytest
@@ -100,6 +103,21 @@ def test_inter_request_timing(offsets, mean_ms, std_ms):
     w = compute_window_features([ev(NOW - o) for o in offsets], NOW)
     assert w.inter_request_mean_ms == pytest.approx(mean_ms)
     assert w.inter_request_std_ms == pytest.approx(std_ms)
+
+
+def test_fast_maths_agrees_with_the_statistics_module():
+    rng = random.Random(4)
+    for n in (1, 2, 3, 50, 900):
+        events = [ev(1000 + rng.uniform(0, 700), size=rng.randint(0, 10**7), rid=str(i))
+                  for i in range(n)]
+        now = max(e.ts for e in events)
+        f = compute_window_features(events, now)
+        inside = sorted(e.ts for e in events if now - 600 < e.ts <= now)
+        gaps = [(b - a) * 1000 for a, b in pairwise(inside)] or [600_000.0]
+        sizes = [e.size for e in events if now - 300 < e.ts <= now]
+        assert f.inter_request_mean_ms == pytest.approx(statistics.mean(gaps), rel=1e-12)
+        assert f.inter_request_std_ms == pytest.approx(statistics.pstdev(gaps), rel=1e-9)
+        assert f.avg_response_size_5m == pytest.approx(statistics.mean(sizes), rel=1e-12)
 
 
 def test_feature_names():

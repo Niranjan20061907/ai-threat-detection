@@ -2,6 +2,8 @@
 Command-line entry point:
     python -m app scan <logfile> [--all] [--redis URL] [--site-profile FILE]
     python -m app features <logfile> [--line N] [--models DIR]
+    python -m app watch <logfile> [--models DIR] [--site-profile FILE]
+                        [--state FILE] [--alerts FILE] [--redis URL]
 
 `python -m app` runs this file because it's the package's __main__ module.
 
@@ -11,9 +13,12 @@ Per-IP history is kept in memory by default, so no setup is needed. Pass
 
 import argparse
 import asyncio
+import json
+import signal
 import sys
 from collections import Counter
 from pathlib import Path
+from typing import TextIO
 
 import redis.asyncio as aioredis
 
@@ -27,7 +32,9 @@ from app.core.features.event_store import EventStore, InMemoryEventStore, RedisE
 from app.core.features.extractor import FEATURE_NAMES, extract_request_features
 from app.core.features.window import WINDOW_FEATURE_NAMES
 from app.core.ingestion.client_ip import NO_TRUSTED_PROXIES, TrustedProxies, resolve_client
-from app.core.ingestion.parsers import parse_line
+from app.core.ingestion.parsers import ParsedLogEntry, parse_line
+from app.core.ingestion.tailer import LogTailer, Position
+from app.pipeline import Alert, Pipeline, Stats
 
 _MAX_REQUEST_WIDTH = 70
 
@@ -35,6 +42,16 @@ _MAX_REQUEST_WIDTH = 70
 def _print_value(name: str, value: object) -> None:
     shown = f"{value:.3f}" if isinstance(value, float) else repr(value)
     print(f"  {name:<30} {shown}")
+
+
+def _request_text(entry: ParsedLogEntry) -> str:
+    """One short line. An attacker wrote this text: no control codes reach the terminal."""
+    request = f"{entry.method} {entry.path}"
+    if entry.query_string:
+        request += "?" + entry.query_string
+    if len(request) > _MAX_REQUEST_WIDTH:
+        request = request[:_MAX_REQUEST_WIDTH - 3] + "..."
+    return "".join(c if c.isprintable() else "?" for c in request)
 
 
 async def _scan(path: Path, show_all: bool, store: EventStore,
@@ -63,13 +80,8 @@ async def _scan(path: Path, show_all: bool, store: EventStore,
                 continue
 
             rules = ",".join(m.rule for m in result.matches) or "-"
-            request = f"{entry.method} {entry.path}"
-            if entry.query_string:
-                request += "?" + entry.query_string
-            if len(request) > _MAX_REQUEST_WIDTH:
-                request = request[:_MAX_REQUEST_WIDTH - 3] + "..."
             print(f"{line_no:>4}  {result.severity:<6} {result.score:>5.2f}  "
-                  f"{rules:<50} {entry.ip:<15} {request}")
+                  f"{rules:<50} {entry.ip:<15} {_request_text(entry)}")
 
     print(f"\n{total} lines | {total - malformed} parsed | {malformed} malformed | "
           f"flagged: HIGH {flagged[Severity.HIGH]}, MEDIUM {flagged[Severity.MEDIUM]}, "
@@ -156,28 +168,124 @@ def show_features(path: Path, line_no: int, models: Path | None = None) -> int:
     return asyncio.run(_show_features(path, line_no, models))
 
 
+def _print_alert(alert: Alert) -> None:
+    if not alert.news:                  # same incident, no worse than before
+        return
+    e = alert.entry
+    rules = ",".join(alert.rules) or "models"
+    print(f"{e.timestamp:%Y-%m-%d %H:%M:%S}  {alert.severity:<6} {alert.score:>5.2f}  "
+          f"{rules:<50} {e.ip:<15} {_request_text(e)}", flush=True)
+
+
+def _ends_with_newline(path: Path) -> bool:
+    with path.open("rb") as f:
+        f.seek(-1, 2)
+        return f.read() == b"\n"
+
+
+def _open_alerts(path: Path) -> TextIO:
+    torn = path.exists() and path.stat().st_size and not _ends_with_newline(path)
+    f = path.open("a", encoding="utf-8", buffering=1)       # written out after every line
+    if torn:                            # power failed half way through the last alert
+        f.write("\n")
+    return f
+
+
+def _print_summary(stats: Stats, incidents: int) -> None:
+    print(f"\n{stats.lines} lines | {stats.malformed} malformed | {stats.alerts} alerts in "
+          f"{incidents} incidents | half judged within {stats.latency(0.5) * 1000:.0f} ms, "
+          f"99% within {stats.latency(0.99) * 1000:.0f} ms")
+    for count, what in ((stats.failed, "lines failed with an unexpected error"),
+                        (stats.without_history, "judged without per-IP history"),
+                        (stats.without_models, "judged without the models")):
+        if count:
+            print(f"warning: {count} {what} (last error: {stats.last_error})", file=sys.stderr)
+
+
+async def _watch(args: argparse.Namespace, trusted: TrustedProxies,
+                 profile: SiteProfile | None, position: Position | None) -> int:
+    engine = None
+    if args.models is not None:
+        engine, reason = load_engine(args.models)
+        print(f"models: {reason}" if engine else f"models not used, rules only: {reason}",
+              file=sys.stderr)
+    if profile is None:
+        print("no --site-profile: the default rate limits may not fit this site "
+              "(python -m ml.calibrate)", file=sys.stderr)
+
+    tailer = LogTailer(args.logfile, position=position, from_start=args.from_start)
+    if tailer.lost_position:
+        print("warning: the saved position is in a file that no longer exists; lines written "
+              "in between were missed. Reading the current file from its start.",
+              file=sys.stderr)
+
+    # Give up on Redis quickly: rules without history beat waiting.
+    client = (aioredis.from_url(args.redis, decode_responses=True, socket_timeout=1,
+                                socket_connect_timeout=1) if args.redis else None)
+    store = RedisEventStore(client) if client else InMemoryEventStore()
+    alerts = _open_alerts(args.alerts) if args.alerts else None
+
+    def on_alert(alert: Alert) -> None:
+        if alerts is not None:
+            alerts.write(json.dumps(alert.to_dict()) + "\n")
+        _print_alert(alert)
+
+    pipeline = Pipeline(tailer, store, on_alert, engine, profile, trusted,
+                        (lambda p: p.save(args.state)) if args.state else None)
+    loop = asyncio.get_running_loop()
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        loop.add_signal_handler(sig, pipeline.stop)
+    try:
+        stats = await pipeline.run(until_caught_up=args.once)
+    finally:
+        tailer.close()
+        if alerts is not None:
+            alerts.close()
+        if client is not None:
+            await client.aclose()
+    _print_summary(stats, pipeline.incidents.opened)
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m app",
                                      description="Web threat detection")
     sub = parser.add_subparsers(dest="command", required=True)
 
-    scan_cmd = sub.add_parser("scan", help="scan an nginx access log with the rule engine")
+    shared = argparse.ArgumentParser(add_help=False)        # options of scan and watch
+    shared.add_argument("--redis", metavar="URL",
+                          help="keep per-IP history in Redis (default: in memory)")
+    shared.add_argument("--trusted-proxy", action="append", default=[], metavar="CIDR",
+                          help="a proxy/load balancer network whose X-Forwarded-For is "
+                               "believed (repeatable; default: none, header ignored)")
+    shared.add_argument("--site-profile", type=Path, metavar="FILE",
+                          help="rate limits learned from this site (python -m ml.calibrate)")
+
+    scan_cmd = sub.add_parser("scan", parents=[shared],
+                              help="scan an nginx access log with the rule engine")
     scan_cmd.add_argument("logfile", type=Path)
     scan_cmd.add_argument("--all", action="store_true",
                           help="also show requests that matched no rule")
-    scan_cmd.add_argument("--redis", metavar="URL",
-                          help="keep per-IP history in Redis (default: in memory)")
-    scan_cmd.add_argument("--trusted-proxy", action="append", default=[], metavar="CIDR",
-                          help="a proxy/load balancer network whose X-Forwarded-For is "
-                               "believed (repeatable; default: none, header ignored)")
-    scan_cmd.add_argument("--site-profile", type=Path, metavar="FILE",
-                          help="rate limits learned from this site (python -m ml.calibrate)")
 
     feat_cmd = sub.add_parser("features", help="show the extracted features of one log line")
     feat_cmd.add_argument("logfile", type=Path)
     feat_cmd.add_argument("--line", type=int, default=1, help="line number (default: 1)")
     feat_cmd.add_argument("--models", type=Path, metavar="DIR",
                           help="also score the line with the exported models in DIR")
+
+    watch_cmd = sub.add_parser("watch", parents=[shared],
+                               help="follow a live log and report incidents")
+    watch_cmd.add_argument("logfile", type=Path)
+    watch_cmd.add_argument("--models", type=Path, metavar="DIR",
+                           help="exported models to use (default: rules only)")
+    watch_cmd.add_argument("--state", type=Path, metavar="FILE",
+                           help="remember the position here, to continue after a restart")
+    watch_cmd.add_argument("--alerts", type=Path, metavar="FILE",
+                           help="append every alert to this file, one JSON object per line")
+    watch_cmd.add_argument("--from-start", action="store_true",
+                           help="begin with what's already in the log (default: only new lines)")
+    watch_cmd.add_argument("--once", action="store_true",
+                           help="stop at the end of the log instead of waiting for more")
 
     args = parser.parse_args(argv)
     if not args.logfile.is_file():
@@ -197,6 +305,13 @@ def main(argv: list[str] | None = None) -> int:
         except (OSError, ValueError) as exc:
             print(f"error: --site-profile: {exc}", file=sys.stderr)
             return 2
+    if args.command == "watch":
+        try:
+            position = Position.load(args.state) if args.state else None
+        except ValueError as exc:
+            print(f"error: --state: {exc}", file=sys.stderr)
+            return 2
+        return asyncio.run(_watch(args, trusted, profile, position))
     return scan(args.logfile, args.all, args.redis, trusted, profile)
 
 

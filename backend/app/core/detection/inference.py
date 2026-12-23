@@ -90,18 +90,25 @@ class InferenceEngine:
         return ModelScores(rf, iso, ae, rf >= t["random_forest"],
                            iso >= t["isolation_forest"], ae >= t["autoencoder"])
 
-    def verdict(self, rows: "np.ndarray", rule_scores: "np.ndarray") -> "FusedVerdict | None":
+    def verdict(self, rows: "np.ndarray", rule_scores: "np.ndarray",
+                models_alert_alone: bool = True) -> "FusedVerdict | None":
         """
         One fused verdict per row (Step 10): the model scores combined with
         each row's rule score. None if these models were exported without
         a fusion; the caller then falls back to the rule score alone.
         """
-        if self.fusion is None:
-            return None
+        return self.score(rows, rule_scores, models_alert_alone)[1]
+
+    def score(self, rows: "np.ndarray", rule_scores: "np.ndarray",
+              models_alert_alone: bool = True) -> "tuple[ModelScores, FusedVerdict | None]":
+        """Model scores and the verdict from one run of the models."""
         s = self.predict(rows)
-        return self.fusion.verdict({"random_forest": s.random_forest,
+        if self.fusion is None:
+            return s, None
+        return s, self.fusion.verdict({"random_forest": s.random_forest,
                                     "autoencoder": s.autoencoder,
-                                    "isolation_forest": s.isolation_forest}, rule_scores)
+                                    "isolation_forest": s.isolation_forest}, rule_scores,
+                                      models_alert_alone)
 
 
 def _sha256(path: Path) -> str:
