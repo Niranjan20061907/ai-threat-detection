@@ -157,20 +157,24 @@ The log holds real visitors' IP addresses, so it stays in `data/external/` (igno
 ### Method
 
 ```bash
-cd backend && .venv/bin/python -m ml.reallogs ../data/external/zanbil/access.log
+cd backend && .venv/bin/python -m ml.reallogs ../data/external/zanbil/access.log --workers 5
 ```
 
-Every line goes through the production path: `parse_line`, the per-IP windows, the rules, the exported ONNX models and the Step 10 fused verdict. It takes about 45 minutes on a laptop. 76 of 10,365,152 lines didn't parse.
+Every line goes through the production path: `parse_line`, the per-IP windows, the rules, the exported ONNX models and the Step 10 fused verdict. It takes about 15 minutes on a laptop with 5 processes (the log is split by client IP, which gives the same counts as one pass). 76 of 10,365,152 lines didn't parse.
 
 ### Results
 
-| | Alerts | Share of requests | Alerts per day | With no rule firing |
-|---|---|---|---|---|
-| Rules | 1,043,194 | 10.06% | 222,450 | — |
-| Random forest | 194,561 | 1.88% | 41,488 | 136,563 |
-| Autoencoder (simulator threshold) | 5,393,632 | 52.04% | 1,150,133 | 4,352,750 |
-| Isolation forest (simulator threshold) | 308,082 | 2.97% | 65,695 | 256,726 |
-| **Fused verdict** | **214,017** | **2.06%** | **45,637** | 142,297 |
+| | Alerts | Share of requests | Alerts per day | Incidents per day³ | With no rule firing |
+|---|---|---|---|---|---|
+| Rules | 1,043,194 | 10.06% | 222,450 | 4,157 | — |
+| Random forest | 281,513 | 2.72% | 60,030 | 17,916 | 213,177 |
+| Autoencoder (simulator threshold) | 5,393,632 | 52.04% | 1,150,133 | 48,254 | 4,352,750 |
+| Isolation forest (simulator threshold) | 308,082 | 2.97% | 65,695 | 9,016 | 256,726 |
+| **Fused verdict** | **152,754** | **1.47%** | **32,573** | **10,632** | 81,638 |
+
+³ Alerts from one client IP, each at most 30 minutes after the previous one, count as one incident. Added in Step 12.
+
+The forest and fused rows are from Step 12, after the threshold fix. Before it they were 194,561 and 214,017 alerts. The trees are the same; the forest's threshold moved from 0.552 to 0.521 and the fusion was refitted. In simulation that changed almost nothing. On real traffic it moved alert volume by +45% and −29%.
 
 **Which rules fired** (a request can match several):
 
@@ -192,13 +196,13 @@ Every line goes through the production path: `parse_line`, the per-IP windows, t
 
 ### What it means
 
-**1. As built, the detector would bury an analyst.** The rules alone would raise about 222,000 alerts a day, and the fused verdict about 46,000. Real attacks on a shop are a tiny share of traffic, so almost all of these are false alarms.
+**1. As built, the detector would bury an analyst.** The rules alone would raise about 222,000 alerts a day, and the fused verdict about 33,000. Grouped into incidents, that's still about 4,200 and 10,600 a day. Real attacks on a shop are a tiny share of traffic, so almost all of these are false alarms.
 
 **2. The noise comes from two behaviour thresholds, not the signatures.** The rate rule makes up 93% of rule alerts. On a sample of the first 100,000 lines I looked at who triggers it: 65 clients with browser user agents, 99% of their requests answered 200 OK, mostly product-image URLs. A real shop page loads dozens of images at once, and Iranian mobile carriers put many users behind one IP. My simulated site has neither, so "100 requests a minute" looked like a safe limit there. The error-rate rule fires largely on `/favicon.ico` and `/apple-touch-icon*.png` 404s, the same gap the hand-labelled sample showed in Step 9 (A7). **Signature rules are quiet:** about 1,900 hits in 10.4 million requests. Those may be real attacks, but without labels I can't say.
 
 **3. Anomaly thresholds must be set per site.** With the threshold from simulated traffic, the autoencoder flags half of all real requests. Recalibrated on the site's own first half, it flags 0.79%. That matches what CSIC showed: anomaly models only work fitted to the site they watch. But 0.8% of 2.2 million requests a day is still about 17,500 alerts a day each, so on their own they aren't an alert source; they're a ranking.
 
-**4. The fused verdict's model-only alerts look like ordinary shop traffic.** 142,297 fused alerts (1.37% of requests) have no rule behind them; this is the upper bound on its false alarms. The top patterns are `/image/#`, a JSON list endpoint, search filters and basket images. Only 6.4% got a 4xx answer. Nothing in the top fifteen looks like an attack path. This is the same failure CSIC showed: the forest learned the simulated site, not attacks.
+**4. The fused verdict's model-only alerts look like ordinary shop traffic.** 81,638 fused alerts (0.79% of requests) have no rule behind them; this is the upper bound on its false alarms. The top patterns are `/image/#`, a JSON list endpoint, search filters and basket images. Only 7.5% got a 4xx answer. Nothing in the top fifteen looks like an attack path. This is the same failure CSIC showed: the forest learned the simulated site, not attacks.
 
 **5. I didn't tune anything to this log.** Changing the thresholds now and re-measuring on the same log would only show that I can fit one site. The fixes belong in the roadmap: rate limits per path class, with static assets counted separately; the rate rule off by default until the site's own baseline is known; and anomaly thresholds always recalibrated on the site's own first days of traffic.
 
@@ -213,9 +217,9 @@ Every line goes through the production path: `parse_line`, the per-IP windows, t
 | | Simulated test set (Step 10) | CSIC 2010, access-log view | Real shop log |
 |---|---|---|---|
 | Rules: false alarms | 0.06% | 0.00% | ≤ 10.1% of requests flagged¹ |
-| Forest / fused verdict: false alarms | 0.03% | 50.9% (forest) | ≤ 2.06% flagged¹ |
+| Forest / fused verdict: false alarms | 0.04% / 0.02% | 28% median, 3–70% over ten seeds (forest) | ≤ 2.72% / ≤ 1.47% flagged¹ |
 | Autoencoder: false alarms | 0.70% | 0.61% (trained on CSIC) | 52% → 0.79% after recalibration¹ |
-| Recall, forest / fused verdict | 1.000 | 0.659 at 50.9% false alarms | can't be measured |
+| Recall, forest / fused verdict | 1.000 | 0.097 median, 0.040–0.931 (forest) | can't be measured |
 
 ¹ Upper bounds: share of all requests flagged, and some of those may be attacks.
 
