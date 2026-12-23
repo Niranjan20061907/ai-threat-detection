@@ -46,7 +46,7 @@ Three model inputs are the rule engine's own answers: `attack_pattern_count`, `h
 | Autoencoder **with** rule columns | 54% | 66% | 71% |
 | Autoencoder **without** | 53% | 59% | 42% |
 
-**The forest doesn't need the rules' answers.** It's better and much more stable without them. My interpretation: with them, the forest learned "rules fired → attack" as a shortcut and gave less weight to other evidence, which is exactly the evidence needed on rows where no rule fires. The autoencoder is worse without them, so it keeps them.
+**The forest doesn't need the rules' answers.** It was better on two of three seeds and much more stable without them. (Step 12 repeated this on the newer dataset: better on **10 of 10** seeds, see [the write-up](12-method.md).) My interpretation: with them, the forest learned "rules fired → attack" as a shortcut and gave less weight to other evidence, which is exactly the evidence needed on rows where no rule fires. The autoencoder is worse without them, so it keeps them.
 
 **Acting on it:** the forest is now trained on 58 columns, the others on 61. Each model's inputs are saved **by name** in `metrics.json` and the ONNX manifest. The inference engine refuses a manifest that names a column it doesn't know, and a manifest without input lists (exported before Step 9) means "all columns", so old models still load.
 
@@ -105,7 +105,7 @@ The forest catches 100% of every attack type on the test set, including the thre
 
 The forest now catches the open redirect and the Log4Shell line. Its new false alarm is line 6: a browser's automatic `GET /favicon.ico` that got a 404, with no referer, as that IP's first request. To the forest, "first request, an error, no referer" looks like a scanner's opening probe (score 0.570, threshold 0.552). My simulated browsers never fetch a favicon.
 
-**I deliberately didn't fix that by adding favicon requests to the simulator and retraining.** That would be tuning the training data until it passes the one check set it didn't write, and the check set would stop being independent. It's recorded instead, and Step 13's evaluation on a public dataset is the right place to find gaps like it.
+**I deliberately didn't fix that by adding favicon requests to the simulator and retraining.** That would be tuning the training data until it passes the one check set it didn't write, and the check set would stop being independent. It's recorded instead, and the later evaluation on outside data (Step 11) is the right place to find gaps like it.
 
 ## How it's tested
 
@@ -122,5 +122,5 @@ The forest now catches the open redirect and the Log4Shell line. Its new false a
 
 - The 8 KB cap matches nginx's default; a site with larger buffers should raise it.
 - `--trusted-proxy` exists on `scan` only; the live pipeline (Step 11) needs the same setting.
-- The ablation ran on simulated data; whether the rule columns help or hurt on real traffic is a Step 13 question.
+- The ablation ran on simulated data; whether the rule columns help or hurt on real traffic is still untested: the real log has no labels.
 - The favicon false alarm (above) shows the simulator is still missing ordinary browser behaviour.
