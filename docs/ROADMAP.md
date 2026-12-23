@@ -50,9 +50,10 @@ Grouped by what they put at risk, most serious first within each group.
 
 | # | Problem | Where |
 |---|---|---|
-| D1 | Nothing runs live: no tailer, pipeline, API or dashboard | Steps 14–15 |
+| D1 | Nothing runs live: no tailer, pipeline, API or dashboard | tailer and pipeline ✅ [Step 14](14-live-pipeline.md); API and dashboard: Step 15 |
 | D2 | Can't be tried in one command | Step 16 |
 | D3 | No demo a reviewer can watch | Step 16 |
+| D4 | A flood from one IP above about 900 requests a second delays everyone's alerts, because its history is recalculated for every request. Speed with a real Redis isn't measured | after Step 16: update window numbers step by step, measure with Redis |
 
 ### Found in Step 11
 
@@ -74,7 +75,7 @@ Revised after Step 9. Every ML number so far comes from data my own simulator ge
 | **11 ✅** | **Evaluation on outside data:** (a) CSIC 2010, labelled HTTP requests, with a request-only model, because it has no IPs, status codes or sessions; (b) false-alarm rate of the full model on real, unlabelled access logs; (c) alert volume at realistic attack rates. Reported next to the simulated numbers, whatever they show | A1 A4 A5 A6 A7 B5 |
 | **12 ✅** | **[Write-up of the method](12-method.md):** how shortcut learning inflates intrusion-detection scores and how the stealth probe and ablation test for it, repeated over ten seeds | A5 E4 |
 | **13 ✅** | **[Calibration to one site](13-site-calibration.md):** rate limits for pages and assets learned from an incident budget, automatic icons ignored, models can't alert alone; measured on the unseen half of the real log | E2 E3, E1 in part |
-| 14 | **Live pipeline:** log tailer that survives rotation, bounded queues, batched inference, using a site profile | D1 |
+| **14 ✅** | **[Live pipeline](14-live-pipeline.md):** log tailer that survives rotation, bounded queues, batched inference, using a site profile | D1 |
 | 15 | **API, database and dashboard** | D1 C5 |
 | 16 | **Docker Compose, traffic simulator against a real nginx, demo** | B2 D2 D3 |
 
@@ -82,7 +83,7 @@ Neither outside dataset is perfect: CSIC 2010 is itself generated traffic and ca
 
 ### Next: a running service
 
-Steps 14–16 turn the detector into a running service. They don't change whether the detection results are believable, so they waited for Step 11, and then for the calibration it showed was needed (E1–E3, Step 13).
+Steps 14–16 (14 is done) turn the detector into a running service. They don't change whether the detection results are believable, so they waited for Step 11, and then for the calibration it showed was needed (E1–E3, Step 13).
 
 After that: retraining from reviewed alerts, with the quality gate and rollback (C6).
 

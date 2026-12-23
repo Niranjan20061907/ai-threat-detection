@@ -4,9 +4,9 @@
 
 <a href="https://github.com/Niranjan20061907/ai-threat-detection/actions/workflows/ci.yml"><img src="https://github.com/Niranjan20061907/ai-threat-detection/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
 <img src="https://img.shields.io/badge/python-3.12+-0D1219?style=flat-square&logo=python&logoColor=00FF9C&labelColor=080B10" alt="Python 3.12+" />
-<img src="https://img.shields.io/badge/tests-417_passing-0D1219?style=flat-square&logo=pytest&logoColor=00FF9C&labelColor=080B10" alt="417 tests passing" />
+<img src="https://img.shields.io/badge/tests-464_passing-0D1219?style=flat-square&logo=pytest&logoColor=00FF9C&labelColor=080B10" alt="464 tests passing" />
 <img src="https://img.shields.io/badge/state-Redis-0D1219?style=flat-square&logo=redis&logoColor=00D9FF&labelColor=080B10" alt="Redis" />
-<img src="https://img.shields.io/badge/status-step_13_done-0D1219?style=flat-square&labelColor=080B10" alt="Status: step 13 done" />
+<img src="https://img.shields.io/badge/status-step_14_done-0D1219?style=flat-square&labelColor=080B10" alt="Status: step 14 done" />
 
 [Build log](docs/README.md) · [Roadmap](docs/ROADMAP.md) · [Architecture](#architecture) · [Progress](#progress) · [Try it](#try-it) · [Design highlights](#design-highlights-so-far) · [Layout](#layout)
 
@@ -18,7 +18,7 @@ A real-time threat detection engine that reads nginx access logs and decides, re
 
 I'm building it **step by step** to learn how ML-based intrusion detection works end to end: log parsing, feature engineering, anomaly detection, async pipelines and real-time alerting.
 
-> **Status:** steps 0–13 are built and tested: parser, rule engine, per-request features, per-IP behaviour, the encoder that turns them into the model's 61-number input, a ~155,000-row labelled dataset built by replaying simulated traffic through that same pipeline, three trained models (random forest, isolation forest, autoencoder), and an ONNX inference engine that runs them without PyTorch and falls back to rules-only mode if they can't be used, plus hardening: capped input sizes, CI, the real client IP behind trusted proxies, and more simulated attack types, and score fusion into one verdict per request, then an evaluation on data my simulator didn't generate, which shows the simulated numbers don't hold (see below), a [write-up of the method](docs/12-method.md), and [calibration to one site](docs/13-site-calibration.md), which that evaluation showed was needed. Next: the live pipeline, API and dashboard (see the [roadmap](docs/ROADMAP.md)).
+> **Status:** steps 0–14 are built and tested: parser, rule engine, per-request features, per-IP behaviour, the encoder that turns them into the model's 61-number input, a ~155,000-row labelled dataset built by replaying simulated traffic through that same pipeline, three trained models (random forest, isolation forest, autoencoder), and an ONNX inference engine that runs them without PyTorch and falls back to rules-only mode if they can't be used, plus hardening: capped input sizes, CI, the real client IP behind trusted proxies, and more simulated attack types, and score fusion into one verdict per request, then an evaluation on data my simulator didn't generate, which shows the simulated numbers don't hold (see below), a [write-up of the method](docs/12-method.md), and [calibration to one site](docs/13-site-calibration.md), which that evaluation showed was needed, and a [live pipeline](docs/14-live-pipeline.md) that follows a log as it's written. Next: the API, database and dashboard (see the [roadmap](docs/ROADMAP.md)).
 >
 > **How and why each step was built:** see the [build log](docs/README.md), one page per step.
 
@@ -67,7 +67,8 @@ flowchart LR
 | 11 | Evaluation on outside data: CSIC 2010 (request-only model), false alarms on real access logs, realistic attack rates | ✅ |
 | 12 | [Write-up](docs/12-method.md): shortcut learning in intrusion detection and how to test for it, over ten seeds | ✅ |
 | 13 | [Site calibration](docs/13-site-calibration.md): rate limits learned from the site's own traffic, models can't alert alone on a new site | ✅ |
-| next | Async pipeline, log tailer, Postgres + FastAPI, live alerts, dashboard, Docker, retraining | |
+| 14 | [Live pipeline](docs/14-live-pipeline.md): log tailer that survives rotation and crashes, bounded queues, batched scoring, incidents | ✅ |
+| next | Postgres + FastAPI, live alerts, dashboard, Docker, retraining | |
 
 Known shortcomings and the order they get fixed in: [docs/ROADMAP.md](docs/ROADMAP.md).
 
@@ -79,9 +80,10 @@ python3 -m venv .venv
 .venv/bin/pip install -e . --group dev
 
 .venv/bin/ruff check .                                           # lint (also run in CI)
-.venv/bin/pytest -v                                              # 417 tests
+.venv/bin/pytest -v                                              # 464 tests
 .venv/bin/python -m app scan ../data/sample-logs/sample-access.log
 .venv/bin/python -m app scan access.log --trusted-proxy 10.0.0.0/8     # behind a load balancer
+.venv/bin/python -m app watch /var/log/nginx/access.log --state watch.json --alerts alerts.jsonl    # live
 .venv/bin/python -m app features ../data/sample-logs/sample-access.log --line 15
 .venv/bin/python -m ml.build_dataset                             # ~35 s → data/generated/
 .venv/bin/python -m ml.train                                     # ~20 s → backend/models/
@@ -160,6 +162,9 @@ It isn't free: on simulated attacks, the profile lowers the fused verdict's reca
 
 ## Design highlights so far
 
+- **A crash repeats lines, it never skips them.** The live pipeline saves its position only after an alert is written. A test kills the real process in the middle of 6,000 attacks and checks that none is lost.
+- **Overload waits on disk.** Queues are bounded, so when scoring falls behind, the reader stops and the backlog stays in the log file. About 4,500 requests a second with models on a laptop; alerts come out within about 0.3 seconds of the line being written.
+- **An attacker can't hide behind their own flood as easily.** A flood from one IP slowed detection for everyone. Making the window maths 2.7 times faster, with bit-identical training data, reduced that; [what's left](docs/14-live-pipeline.md#limitations) is documented.
 - **Limits come from a budget, not a guess.** Nobody knows their site's normal request rate, but anyone can say how many incidents a day they can handle. Rate limits are the lowest that fit that budget on past traffic. Set at 10 a day, they raised 9.4 and 7.7 on traffic they had never seen.
 
 - **Caught shortcut learning with a targeted probe.** The first random forest scored F1 0.999 on unseen payloads, which was too good. Its top features were session behaviour (error rate, referer), so I tested attackers who browse normally and slip in one payload every few pages. Over ten seeds, forests trained without such attackers catch **1.2%** of those payloads and forests trained with them **98.8%**, while both score **the same 0.999** on an ordinary test set. Stealth recall is now part of the quality gate, so a retrain can't regress silently.
@@ -201,6 +206,7 @@ backend/
   app/
     core/ingestion/parsers.py    nginx combined / main format parser, field caps
     core/ingestion/client_ip.py  real client IP behind trusted proxies
+    core/ingestion/tailer.py     follow a live log through rotation and restarts
     core/features/patterns.py    attack regexes + URL decoding
     core/features/signatures.py  scanner and crawler User-Agents
     core/features/extractor.py   29 per-request features
@@ -215,7 +221,9 @@ backend/
     core/detection/inference.py  ONNX inference engine, rules-only fallback
     core/detection/fusion.py     one verdict per request, signature override
     core/detection/site_profile.py  what's learned from one site's traffic
-    __main__.py                  CLI: `scan` and `features` commands
+    core/detection/incidents.py  group alerts into incidents
+    pipeline.py                  the live pipeline: read, analyse, score, emit
+    __main__.py                  CLI: `scan`, `features` and `watch` commands
   ml/
     payloads.py                  attack payloads, split train / test
     traffic.py                   session simulator -> labelled access logs
@@ -235,6 +243,7 @@ backend/
     transfer.py                  what breaks the transfer to CSIC, 10 seeds
     reallogs.py                  alert volume on a real access log
     calibrate.py                 learn a site profile, measure it on the rest
+    live_benchmark.py            speed and alert delay of the live pipeline
   tests/
 .github/workflows/ci.yml         lint + tests on Python 3.12 and 3.14
 data/sample-logs/                hand-labelled sample traffic
