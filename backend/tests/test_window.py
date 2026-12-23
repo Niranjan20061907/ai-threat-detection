@@ -170,6 +170,16 @@ async def test_store_round_trips_events(make_store):
     assert await store.record_and_fetch("1.1.1.1", original) == [original]
 
 
+async def test_memory_store_forgets_idle_ips():
+    store = InMemoryEventStore()
+    for i in range(50):
+        await store.record_and_fetch(f"10.0.0.{i}", ev(1000 + i, rid=str(i)))
+    await store.record_and_fetch("10.0.1.1", ev(1000 + 600, rid="a"))
+    assert len(store._events) == 51                      # idle, but not for 15 minutes yet
+    await store.record_and_fetch("10.0.1.1", ev(1049 + 900, rid="b"))
+    assert list(store._events) == ["10.0.1.1"]
+
+
 async def test_redis_keys_expire():
     # Idle IPs must disappear by themselves, or memory grows with every
     # IP that ever visited.

@@ -25,6 +25,8 @@ from app.core.features.window import (
     Event,
 )
 
+SWEEP_SECONDS = 60       # how often the in-memory store looks for idle IPs
+
 
 class EventStore(Protocol):
     async def record_and_fetch(self, ip: str, event: Event) -> list[Event]:
@@ -36,10 +38,14 @@ class InMemoryEventStore:
     def __init__(self, max_events: int = MAX_EVENTS_PER_IP) -> None:
         self._max_events = max_events
         self._events: dict[str, list[Event]] = {}
+        self._last_sweep = float("-inf")
 
     async def record_and_fetch(self, ip: str, event: Event) -> list[Event]:
         history = self._events.setdefault(ip, [])
         bisect.insort(history, event, key=lambda e: e.ts)   # keep sorted by time
+
+        if event.ts - self._last_sweep >= SWEEP_SECONDS:
+            self._forget_idle(event.ts)
 
         cutoff = event.ts - RETENTION_SECONDS
         first_kept = bisect.bisect_right(history, cutoff, key=lambda e: e.ts)
@@ -47,6 +53,14 @@ class InMemoryEventStore:
         del history[:-self._max_events]                      # drop beyond the cap (oldest first)
 
         return [e for e in history if cutoff < e.ts <= event.ts]
+
+    def _forget_idle(self, now: float) -> None:
+        """What Redis does with EXPIRE; without it a live service grows for ever."""
+        self._last_sweep = now
+        idle = [ip for ip, history in self._events.items()
+                if history[-1].ts <= now - KEY_TTL_SECONDS]
+        for ip in idle:
+            del self._events[ip]
 
 
 class RedisEventStore:
