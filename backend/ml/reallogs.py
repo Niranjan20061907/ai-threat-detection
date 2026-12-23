@@ -7,6 +7,8 @@ Real traffic has no labels, so this measures what labels aren't needed for:
 
   - alert volume: alerts per million requests and per day, for the rules,
     each model and the fused verdict
+  - incidents: an analyst handles incidents, not requests. Alerts from one
+    client IP no more than 30 minutes apart count as one
   - model-only alerts: flagged by the fused verdict with no rule firing.
     These are an UPPER BOUND on false alarms (some may be attacks the rules
     miss), grouped by path pattern so they can be looked at
@@ -45,6 +47,7 @@ from ml.train import DEFAULT_OUT, NOVELTY_PERCENTILE
 DEFAULT_RESULT = DEFAULT_OUT / "reallogs.json"
 CHUNK = 20_000
 FUSED_ALERT = 0.5
+INCIDENT_GAP_SECONDS = 30 * 60
 _DIGITS = re.compile(r"\d+")
 _BOT = ENCODED_FEATURE_NAMES.index("is_known_bot")
 ANOMALY_MODELS = ("autoencoder", "isolation_forest")
@@ -63,12 +66,24 @@ def recalibrated_threshold(scores: np.ndarray, rule_flagged: np.ndarray,
     return float(np.percentile(scores[first_part & ~rule_flagged], percentile))
 
 
+def count_incidents(clients: np.ndarray, times: np.ndarray, flagged: np.ndarray,
+                    gap: float = INCIDENT_GAP_SECONDS) -> int:
+    """Alerts from one client, each within `gap` seconds of the previous one, are one incident."""
+    c, t = clients[flagged], times[flagged]
+    if len(c) == 0:
+        return 0
+    order = np.lexsort((t, c))
+    c, t = c[order], t[order]
+    return 1 + int(((np.diff(c) != 0) | (np.diff(t) > gap)).sum())
+
+
 async def _scan(path: Path, limit: int | None, engine) -> dict:
     aggregator = WindowAggregator(InMemoryEventStore())
     rules = RuleEngine()
     out: dict[str, list] = {k: [] for k in ("rule", "fused", "bot", "status", "pattern",
                                             "random_forest", "autoencoder",
-                                            "isolation_forest")}
+                                            "isolation_forest", "client", "time")}
+    client_ids: dict[str, int] = {}     # IP -> number, in memory only, never saved
     fired: Counter[str] = Counter()
     first_ts = last_ts = None
     lines = 0
@@ -105,6 +120,8 @@ async def _scan(path: Path, limit: int | None, engine) -> dict:
             out["rule"].append(rule_score)
             out["status"].append(entry.status_code // 100)
             out["pattern"].append(path_pattern(entry.path))
+            out["client"].append(client_ids.setdefault(entry.ip, len(client_ids)))
+            out["time"].append(entry.timestamp.timestamp())
             if len(vectors) >= CHUNK:
                 flush()
     flush()
@@ -144,14 +161,18 @@ def main(argv: list[str] | None = None) -> int:
     alerts = {}
     print(f"\nAlerts ({', '.join(engine.fusion.inputs)} in the fused verdict):")
     print(f"  {'':<18} {'alerts':>9} {'per million requests':>21} {'per day':>9} "
-          f"{'no rule fired':>14}")
+          f"{'incidents/day':>14} {'no rule fired':>14}")
     for name, flagged in flags.items():
         count = int(flagged.sum())
         model_only = int((flagged & ~rule_flagged).sum())
+        incidents = count_incidents(r["client"], r["time"], flagged)
         alerts[name] = {"count": count, "per_million": count / n * 1e6,
-                        "per_day": count / r["days"], "no_rule_fired": model_only}
+                        "per_day": count / r["days"], "incidents": incidents,
+                        "incidents_per_day": incidents / r["days"],
+                        "no_rule_fired": model_only}
         print(f"  {name:<18} {count:>9,} {count / n * 1e6:>21,.0f} "
-              f"{count / r['days']:>9,.0f} {model_only if name != 'rules' else '':>14}")
+              f"{count / r['days']:>9,.0f} {incidents / r['days']:>14,.0f} "
+              f"{model_only if name != 'rules' else '':>14}")
 
     print("\nRules that fired (a request can match several):")
     for rule, count in r["fired"].most_common():
@@ -168,6 +189,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"  {count:>8,}  {pattern}")
 
     first = np.arange(n) < n // 2
+    second_days = max(np.ptp(r["time"][~first]) / 86400, 1 / 86400)
     recal = {}
     print(f"\nAnomaly thresholds recalibrated on the first half "
           f"({int((first & ~rule_flagged).sum()):,} rule-clean lines), measured on the second:")
@@ -176,10 +198,14 @@ def main(argv: list[str] | None = None) -> int:
         second = ~first
         before = float((r[name][second] >= t[name]).mean())
         after = float((r[name][second] >= new).mean())
+        per_day = count_incidents(r["client"], r["time"],
+                                  second & (r[name] >= new)) / second_days
         recal[name] = {"simulator_threshold": t[name], "recalibrated_threshold": new,
-                       "alert_rate_before": before, "alert_rate_after": after}
+                       "alert_rate_before": before, "alert_rate_after": after,
+                       "incidents_per_day_after": per_day}
         print(f"  {name:<18} threshold {t[name]:.4f} -> {new:.4f}: alerts "
-              f"{before:.2%} -> {after:.2%} of requests")
+              f"{before:.2%} -> {after:.2%} of requests, "
+              f"{per_day:,.0f} incidents/day")
 
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(json.dumps({
