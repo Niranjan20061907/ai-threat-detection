@@ -27,11 +27,12 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from app.core.detection.severity import Severity, classify_severity
+from app.core.detection.severity import MEDIUM_THRESHOLD, Severity, classify_severity
 
 CRITICAL_RULE_SCORE = 0.85
 KNOWN_INPUTS = ("random_forest", "autoencoder", "isolation_forest", "rules")
 _EPS = 1e-6
+_BELOW_ALERT = MEDIUM_THRESHOLD - 0.01
 
 
 def _logit(p: np.ndarray) -> np.ndarray:
@@ -83,9 +84,16 @@ class Fusion:
         return 1.0 / (1.0 + np.exp(-z))
 
     def verdict(self, model_scores: dict[str, np.ndarray],
-                rule_scores: np.ndarray) -> FusedVerdict:
+                rule_scores: np.ndarray, models_alert_alone: bool = True) -> FusedVerdict:
+        """
+        models_alert_alone=False is for a site the forest wasn't trained on:
+        it can still raise a request some rule flagged, but where no rule
+        fired the score stays below the alert line.
+        """
         rule_scores = np.asarray(rule_scores, dtype=np.float64)
         p = self.probability(model_scores, rule_scores)
+        if not models_alert_alone:
+            p = np.where(rule_scores > 0, p, np.minimum(p, _BELOW_ALERT))
         critical = rule_scores >= CRITICAL_RULE_SCORE
         overridden = critical & (rule_scores > p)
         score = np.where(overridden, rule_scores, p)

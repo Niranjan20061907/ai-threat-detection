@@ -16,6 +16,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 from app.core.detection.severity import Severity, classify_severity
+from app.core.detection.site_profile import SiteProfile
 from app.core.features.patterns import (
     COMMAND_INJECTION,
     CRLF_INJECTION,
@@ -105,24 +106,45 @@ def _login_after_failures(e: ParsedLogEntry, w: WindowFeatures) -> bool:
             and e.method == "POST" and 200 <= e.status_code < 400)
 
 
+def _high_error_rate(e: ParsedLogEntry, w: WindowFeatures) -> bool:
+    # Icons a browser asks for by itself count neither as errors nor as
+    # requests, so missing ones don't look like probing and present ones
+    # can't be used to dilute real probing.
+    chosen = w.req_count_5m - w.automatic_count_5m
+    errors = round(w.error_rate_5m * w.req_count_5m) - w.automatic_errors_5m
+    return chosen >= MIN_REQUESTS_FOR_ERROR_RATE and errors / chosen > HIGH_ERROR_RATE
+
+
+def rate_rule(profile: SiteProfile | None) -> BehaviourRule:
+    """More than the limit in one minute. A profile has one limit for pages, one for assets."""
+    def exceeded(e: ParsedLogEntry, w: WindowFeatures) -> bool:
+        if profile is None:
+            return w.req_count_1m > MAX_REQUESTS_PER_MINUTE
+        if w.is_asset:
+            return w.asset_count_1m > profile.assets_per_minute
+        return w.req_count_1m - w.asset_count_1m > profile.pages_per_minute
+    return BehaviourRule("RATE_ANOMALY", 0.30, exceeded)
+
+
 DEFAULT_BEHAVIOUR_RULES: tuple[BehaviourRule, ...] = (
     BehaviourRule("LOGIN_AFTER_FAILURES", 0.80, _login_after_failures),
     BehaviourRule("BRUTE_FORCE", 0.60,
                   lambda e, w: w.auth_failure_count_5m >= AUTH_FAILURES_FOR_BRUTE_FORCE),
-    BehaviourRule("HIGH_ERROR_RATE", 0.30,
-                  lambda e, w: (w.req_count_5m >= MIN_REQUESTS_FOR_ERROR_RATE
-                                and w.error_rate_5m > HIGH_ERROR_RATE)),
-    BehaviourRule("RATE_ANOMALY", 0.30,
-                  lambda e, w: w.req_count_1m > MAX_REQUESTS_PER_MINUTE),
+    BehaviourRule("HIGH_ERROR_RATE", 0.30, _high_error_rate),
+    rate_rule(None),
 )
 
 
 class RuleEngine:
     def __init__(self, rules: tuple[PatternRule, ...] = DEFAULT_RULES,
-                 behaviour_rules: tuple[BehaviourRule, ...] = DEFAULT_BEHAVIOUR_RULES) -> None:
+                 behaviour_rules: tuple[BehaviourRule, ...] = DEFAULT_BEHAVIOUR_RULES,
+                 profile: SiteProfile | None = None) -> None:
         # Rules are injectable: tests or users can supply their own set.
         self._rules = rules
         self._behaviour_rules = behaviour_rules
+        if profile is not None:         # this site's own rate limits
+            self._behaviour_rules = tuple(
+                rate_rule(profile) if r.name == "RATE_ANOMALY" else r for r in behaviour_rules)
 
     def score(self, entry: ParsedLogEntry, behaviour: WindowFeatures | None = None) -> RuleResult:
         """

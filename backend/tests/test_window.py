@@ -103,7 +103,7 @@ def test_inter_request_timing(offsets, mean_ms, std_ms):
 
 
 def test_feature_names():
-    assert len(WINDOW_FEATURE_NAMES) == len(set(WINDOW_FEATURE_NAMES)) == 13
+    assert len(WINDOW_FEATURE_NAMES) == len(set(WINDOW_FEATURE_NAMES)) == 17
 
 
 def test_event_hides_raw_path_and_user_agent():

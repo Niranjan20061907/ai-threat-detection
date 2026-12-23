@@ -23,6 +23,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, fields
 
 from app.core.features.extractor import RequestFeatures
+from app.core.features.path_class import extension_group
 from app.core.features.window import WindowFeatures
 
 # ---------------------------------------------------------------------------
@@ -72,29 +73,6 @@ def cyclic_pair(value: float, period: float) -> tuple[float, float]:
 def _cyclic(source: str, period: int) -> list[Column]:
     return [Column(f"{source}_sin", source, f"sin/{period}", lambda v: cyclic_pair(v, period)[0]),
             Column(f"{source}_cos", source, f"cos/{period}", lambda v: cyclic_pair(v, period)[1])]
-
-
-# File extensions, grouped by what they mean for security. A model can't
-# learn from 300 rare extensions, but it can learn from 6 meaningful groups.
-_EXTENSION_GROUPS: dict[str, frozenset[str]] = {
-    "static": frozenset({".css", ".js", ".map", ".png", ".jpg", ".jpeg", ".gif", ".svg",
-                         ".ico", ".webp", ".woff", ".woff2", ".ttf", ".eot", ".mp4", ".pdf"}),
-    "page": frozenset({".html", ".htm", ".txt", ".xml", ".json"}),
-    "script": frozenset({".php", ".asp", ".aspx", ".jsp", ".cgi", ".pl", ".py", ".sh", ".exe"}),
-    "sensitive": frozenset({".env", ".git", ".svn", ".htaccess", ".htpasswd", ".ini", ".conf",
-                            ".config", ".yml", ".yaml", ".bak", ".old", ".orig", ".swp",
-                            ".sql", ".db", ".sqlite", ".log", ".key", ".pem", ".zip",
-                            ".tar", ".gz", ".rar", ".7z"}),
-}
-
-
-def extension_group(ext: str) -> str:
-    if not ext:
-        return "none"
-    for group, members in _EXTENSION_GROUPS.items():
-        if ext in members:
-            return group
-    return "other"
 
 
 COLUMNS: tuple[Column, ...] = (
@@ -150,6 +128,10 @@ EXCLUDED_FEATURES: dict[str, str] = {
                    "status_class (one-hot) and the 401/403/404 window counts carry it.",
     "country_code": "No GeoIP yet, so always empty. When added, ~250 values need "
                     "grouping or frequency encoding, never a numeric code like US=555.",
+    **dict.fromkeys(("is_asset", "asset_count_1m", "automatic_count_5m",
+                     "automatic_errors_5m"),
+                    "Only for the behaviour rules (Step 13). Which paths are assets is "
+                    "per site, and models must not learn one site's layout again."),
 }
 
 ENCODED_FEATURE_NAMES: tuple[str, ...] = tuple(c.name for c in COLUMNS)

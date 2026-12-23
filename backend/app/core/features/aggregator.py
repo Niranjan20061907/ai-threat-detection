@@ -15,10 +15,12 @@ from app.core.ingestion.parsers import ParsedLogEntry
 
 
 class WindowAggregator:
-    def __init__(self, store: EventStore) -> None:
+    def __init__(self, store: EventStore, asset_prefixes: tuple[str, ...] = ()) -> None:
         self._store = store
+        self._asset_prefixes = asset_prefixes
 
     async def observe(self, entry: ParsedLogEntry, request_id: str | None = None) -> WindowFeatures:
-        event = Event.from_entry(entry, request_id or uuid.uuid4().hex[:16])
+        event = Event.from_entry(entry, request_id or uuid.uuid4().hex[:16],
+                                 self._asset_prefixes)
         history = await self._store.record_and_fetch(entry.ip, event)
-        return compute_window_features(history, now=event.ts)
+        return compute_window_features(history, now=event.ts, current=event)

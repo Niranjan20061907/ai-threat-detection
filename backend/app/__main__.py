@@ -1,6 +1,6 @@
 """
 Command-line entry point:
-    python -m app scan <logfile> [--all] [--redis URL]
+    python -m app scan <logfile> [--all] [--redis URL] [--site-profile FILE]
     python -m app features <logfile> [--line N] [--models DIR]
 
 `python -m app` runs this file because it's the package's __main__ module.
@@ -20,6 +20,7 @@ import redis.asyncio as aioredis
 from app.core.detection.inference import load_engine
 from app.core.detection.rules import RuleEngine
 from app.core.detection.severity import Severity
+from app.core.detection.site_profile import SiteProfile
 from app.core.features.aggregator import WindowAggregator
 from app.core.features.encoder import ENCODED_FEATURE_NAMES, SCHEMA_FINGERPRINT, encode
 from app.core.features.event_store import EventStore, InMemoryEventStore, RedisEventStore
@@ -37,9 +38,10 @@ def _print_value(name: str, value: object) -> None:
 
 
 async def _scan(path: Path, show_all: bool, store: EventStore,
-                trusted: TrustedProxies = NO_TRUSTED_PROXIES) -> int:
-    engine = RuleEngine()
-    aggregator = WindowAggregator(store)
+                trusted: TrustedProxies = NO_TRUSTED_PROXIES,
+                profile: SiteProfile | None = None) -> int:
+    engine = RuleEngine(profile=profile)
+    aggregator = WindowAggregator(store, profile.asset_prefixes if profile else ())
     total = malformed = 0
     flagged: Counter[Severity] = Counter()
 
@@ -76,19 +78,21 @@ async def _scan(path: Path, show_all: bool, store: EventStore,
 
 
 async def _scan_with_store(path: Path, show_all: bool, redis_url: str | None,
-                           trusted: TrustedProxies) -> int:
+                           trusted: TrustedProxies,
+                           profile: SiteProfile | None) -> int:
     if redis_url is None:
-        return await _scan(path, show_all, InMemoryEventStore(), trusted)
+        return await _scan(path, show_all, InMemoryEventStore(), trusted, profile)
     client = aioredis.from_url(redis_url, decode_responses=True)
     try:
-        return await _scan(path, show_all, RedisEventStore(client), trusted)
+        return await _scan(path, show_all, RedisEventStore(client), trusted, profile)
     finally:
         await client.aclose()
 
 
 def scan(path: Path, show_all: bool, redis_url: str | None = None,
-         trusted: TrustedProxies = NO_TRUSTED_PROXIES) -> int:
-    return asyncio.run(_scan_with_store(path, show_all, redis_url, trusted))
+         trusted: TrustedProxies = NO_TRUSTED_PROXIES,
+         profile: SiteProfile | None = None) -> int:
+    return asyncio.run(_scan_with_store(path, show_all, redis_url, trusted, profile))
 
 
 async def _show_features(path: Path, line_no: int, models: Path | None = None) -> int:
@@ -166,6 +170,8 @@ def main(argv: list[str] | None = None) -> int:
     scan_cmd.add_argument("--trusted-proxy", action="append", default=[], metavar="CIDR",
                           help="a proxy/load balancer network whose X-Forwarded-For is "
                                "believed (repeatable; default: none, header ignored)")
+    scan_cmd.add_argument("--site-profile", type=Path, metavar="FILE",
+                          help="rate limits learned from this site (python -m ml.calibrate)")
 
     feat_cmd = sub.add_parser("features", help="show the extracted features of one log line")
     feat_cmd.add_argument("logfile", type=Path)
@@ -184,7 +190,14 @@ def main(argv: list[str] | None = None) -> int:
     except ValueError as exc:
         print(f"error: --trusted-proxy: {exc}", file=sys.stderr)
         return 2
-    return scan(args.logfile, args.all, args.redis, trusted)
+    profile = None
+    if args.site_profile is not None:
+        try:
+            profile = SiteProfile.load(args.site_profile)
+        except (OSError, ValueError) as exc:
+            print(f"error: --site-profile: {exc}", file=sys.stderr)
+            return 2
+    return scan(args.logfile, args.all, args.redis, trusted, profile)
 
 
 if __name__ == "__main__":

@@ -27,7 +27,7 @@ def test_features_command_prints_every_feature(sample_log_path, capsys):
     assert main(["features", str(sample_log_path), "--line", "15"]) == 0
     out = capsys.readouterr().out
     assert "decode_depth" in out and "has_double_encoding" in out
-    assert out.count("\n  ") == 29 + 13 + 61  # request + window features + encoded vector
+    assert out.count("\n  ") == 29 + 17 + 61  # request + window features + encoded vector
     assert "fingerprint" in out
     assert "auth_failure_count_5m" in out
 
@@ -87,3 +87,22 @@ def test_trusted_proxy_separates_the_users(tmp_path, capsys):
 def test_bad_trusted_proxy_is_an_error(tmp_path, capsys):
     code = main(["scan", str(_proxied_failed_logins(tmp_path)), "--trusted-proxy", "nope"])
     assert code == 2 and "trusted-proxy" in capsys.readouterr().err
+
+
+def test_scan_with_a_site_profile(tmp_path, capsys):
+    from app.core.detection.site_profile import SiteProfile
+    log = tmp_path / "a.log"
+    log.write_text("".join(
+        f'198.51.100.9 - - [01/Dec/2026:10:00:{i // 10:02d} +0000] "GET /image/{i} HTTP/1.1" '
+        '200 1 "-" "Mozilla/5.0"\n' for i in range(150)))
+    SiteProfile(("/image",), 100, 500).save(tmp_path / "p.json")
+    assert main(["scan", str(log)]) == 0
+    assert "RATE_ANOMALY" in capsys.readouterr().out
+    assert main(["scan", str(log), "--site-profile", str(tmp_path / "p.json")]) == 0
+    assert "RATE_ANOMALY" not in capsys.readouterr().out
+
+
+def test_scan_refuses_a_broken_site_profile(tmp_path, sample_log_path, capsys):
+    (tmp_path / "p.json").write_text("{}")
+    assert main(["scan", str(sample_log_path), "--site-profile", str(tmp_path / "p.json")]) == 2
+    assert "error" in capsys.readouterr().err
