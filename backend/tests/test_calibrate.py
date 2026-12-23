@@ -4,10 +4,10 @@ import json
 
 import numpy as np
 import pytest
-from ml.calibrate import learn_limit
-from ml.calibrate import main as calibrate_main
 
 from app.core.detection.site_profile import SiteProfile
+from ml.calibrate import learn_limit
+from ml.calibrate import main as calibrate_main
 from tests.test_reallogs import _line, setup  # noqa: F401  (fixture)
 
 
