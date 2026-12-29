@@ -1,18 +1,21 @@
 """Tests for the API (Step 15): who gets in, what they see, and live updates."""
 
 import asyncio
+import re
 import time
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
+from app.core.detection import rules as rules_module
 from app.core.detection.severity import Severity
 from app.storage import queries, users
 from app.storage.alert_store import AlertStore, PatientStore
 from app.storage.database import create_pool, migrate
 from app.web.live import _BACKLOG, RELOAD, LiveUpdates
-from app.web.server import create_app
+from app.web.server import STATIC, create_app
 from tests.test_storage import HERE, make_alerts
 
 PASSWORD = "correct horse battery"      # only for the throwaway test database
@@ -237,3 +240,30 @@ async def test_saving_waits_for_the_database(capsys):
 
     with pytest.raises(OperationalError):                   # asked to stop: don't wait for ever
         await PatientStore(Down(), lambda: True).save([], None, {})
+
+
+# ---- the dashboard's files ------------------------------------------------------
+
+def test_the_dashboard_never_turns_text_into_html():
+    """The texts it shows were written by attackers."""
+    script = (STATIC / "app.js").read_text()
+    for unsafe in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write",
+                   "DOMParser", "createContextualFragment", "srcdoc", "eval(", "Function("):
+        assert unsafe not in script, unsafe
+
+
+def test_the_page_works_under_its_own_security_policy(anonymous):
+    page = anonymous.get("/").text
+    assert not re.search(r"<script(?![^>]*\ssrc=)|<style|\sstyle=|\son\w+=|https?://", page)
+    files = re.findall(r'(?:src|href)="([^"]+)"', page)
+    assert "app.js" in files
+    for name in files:
+        assert anonymous.get(f"/{name}").status_code == 200, name
+
+
+def test_the_dashboard_explains_every_rule():
+    script = (STATIC / "app.js").read_text()
+    explained = set(re.findall(r"^  ([A-Z0-9_]+): \[", script, re.MULTILINE))
+    rules = Path(rules_module.__file__).read_text()
+    names = set(re.findall(r'(?:PatternRule|BehaviourRule|RuleMatch)\(\s*"([A-Z0-9_]+)"', rules))
+    assert len(names) >= 15 and explained == names

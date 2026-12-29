@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Incidents</title>
+  <link rel="icon" href="icon.svg">
+  <link rel="stylesheet" href="style.css">
+  <script src="app.js" type="module"></script>
+</head>
+<body>
+  <main id="login" hidden>
+    <form id="login-form">
+      <h1>Log in to see incidents</h1>
+      <label>Name <input name="name" autocomplete="username" required maxlength="100"></label>
+      <label>Password <input name="password" type="password" autocomplete="current-password"
+             required maxlength="1000"></label>
+      <button class="primary">Log in</button>
+      <p id="login-error" class="error" role="alert"></p>
+    </form>
+  </main>
+
+  <div id="desk" hidden>
+    <header>
+      <h1>Incidents</h1>
+      <p id="health" role="status"></p>
+      <p id="connection" role="status"></p>
+      <p class="user"><span id="user"></span> <button id="logout" class="plain">Log out</button></p>
+    </header>
+
+    <section id="day" aria-label="Last 24 hours">
+      <p id="summary"></p>
+      <figure>
+        <figcaption>Alerts per hour
+          <span class="key"><i class="HIGH"></i>High</span>
+          <span class="key"><i class="MEDIUM"></i>Medium</span></figcaption>
+        <div id="chart"></div>
+        <details><summary>Show as a table</summary><div id="chart-table"></div></details>
+      </figure>
+    </section>
+
+    <div id="panes">
+      <section id="list-pane" aria-label="Incident list">
+        <form id="filters">
+          <label>Show <select name="review">
+            <option value="open">Not reviewed</option>
+            <option value="real">Real attacks</option>
+            <option value="false">False alarms</option>
+            <option value="">All</option></select></label>
+          <label>Severity <select name="severity">
+            <option value="">Any</option><option value="HIGH">High</option>
+            <option value="MEDIUM">Medium</option></select></label>
+          <label>Rule <select name="rule"><option value="">Any</option></select></label>
+          <label>Order <select name="sort">
+            <option value="severity">Most severe first</option>
+            <option value="recent">Newest first</option></select></label>
+          <button type="button" id="clear-ip" class="plain" hidden></button>
+        </form>
+        <button id="news" class="news" hidden></button>
+        <ol id="list"></ol>
+        <p id="list-end"></p>
+      </section>
+      <section id="detail" aria-label="Selected incident" tabindex="-1"></section>
+    </div>
+  </div>
+
+  <div id="toast" role="status" hidden></div>
+  <div id="tooltip" hidden></div>
+</body>
+</html>
