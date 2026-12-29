@@ -1,0 +1,112 @@
+# The whole system:
+#
+#   docker compose up -d --build --wait              shop, detector, dashboard
+#   docker compose run --rm dashboard user admin     choose your password
+#   docker compose --profile demo up -d              simulated visitors and attackers
+#
+#   http://localhost:8080  the shop          http://localhost:8000  the dashboard
+
+name: ai-threat-detection
+
+x-app: &app
+  image: ai-threat-detection:local
+  build: {context: backend, target: runtime}
+  environment: &app-environment
+    THREAT_DB_URL: postgresql://threats:${POSTGRES_PASSWORD:-only-inside-this-network}@postgres/threats
+  restart: unless-stopped
+  # It reads text written by attackers, so it may do as little as possible.
+  read_only: true
+  tmpfs: [/tmp]
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+
+services:
+  nginx:
+    image: nginx:stable-alpine
+    volumes:
+      - ./deploy/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./deploy/site:/srv/site:ro
+      - logs:/logs
+    ports: ["127.0.0.1:8080:80"]
+    networks: [web]
+    restart: unless-stopped
+    healthcheck:
+      test: wget -q -O /dev/null http://127.0.0.1/nginx-health
+      interval: 2s
+      retries: 15
+
+  # Has no network access except to the database and Redis.
+  detector:
+    <<: *app
+    command: >-
+      watch /logs/access.log --from-start --models models
+      --redis redis://redis:6379/0 --trusted-proxy 10.213.0.0/24
+    volumes: ["logs:/logs:ro"]
+    networks: [data]
+    depends_on:
+      nginx: {condition: service_healthy}
+      postgres: {condition: service_healthy}
+      redis: {condition: service_healthy}
+
+  dashboard:
+    <<: *app
+    command: serve --host 0.0.0.0
+    ports: ["127.0.0.1:8000:8000"]
+    networks: [data, front]
+    depends_on:
+      postgres: {condition: service_healthy}
+    healthcheck:
+      test: ["CMD", "python", "-c",
+             "import urllib.request as r; r.urlopen('http://127.0.0.1:8000/api/health', timeout=3)"]
+      interval: 3s
+      retries: 20
+
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: threats
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-only-inside-this-network}
+    volumes: ["postgres:/var/lib/postgresql/data"]
+    networks: [data]
+    restart: unless-stopped
+    healthcheck:
+      # Over TCP: while it initialises, Postgres answers on its socket only.
+      test: pg_isready -h 127.0.0.1 -U threats
+      interval: 2s
+      retries: 30
+
+  # Per-IP history of the last minutes. Not worth writing to disk.
+  redis:
+    image: redis:8-alpine
+    command: redis-server --save "" --appendonly no --maxmemory 256mb --maxmemory-policy volatile-ttl
+    networks: [data]
+    restart: unless-stopped
+    healthcheck:
+      test: redis-cli ping
+      interval: 2s
+      retries: 15
+
+  traffic:
+    profiles: [demo]
+    image: ai-threat-detection:traffic
+    build: {context: backend, target: traffic}
+    command: http://nginx --minutes 10 --sessions 150 --forever
+    environment: *app-environment
+    networks: [web, data]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    depends_on:
+      nginx: {condition: service_healthy}
+
+networks:
+  # The simulated visitors come from here, each with an address of its own in
+  # X-Forwarded-For. A fixed range, so the detector can trust exactly this one.
+  web:
+    ipam: {config: [{subnet: 10.213.0.0/24}]}
+  data: {internal: true}
+  front:
+
+volumes:
+  logs:
+  postgres:
