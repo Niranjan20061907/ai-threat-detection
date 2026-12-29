@@ -1,7 +1,7 @@
 """
 How fast is the live pipeline, and how soon does an alert come out?
 
-    python -m ml.live_benchmark [--models models] [--seconds 8]
+    python -m ml.live_benchmark [--models models] [--seconds 8] [--postgres]
 
   * backlog: simulated traffic is already in the log; requests per second
     until it's worked off
@@ -10,15 +10,21 @@ How fast is the live pipeline, and how soon does an alert come out?
   * live: another process appends to the log at a fixed rate. One line in 20
     is an attack that carries the moment it was written, so the delay is
     measured from the write to the alert, waiting for the poll included
+
+With --postgres, alerts are also saved to a private Postgres that is started
+for this and deleted afterwards. The delay then ends once an alert is stored.
 """
 
 import argparse
 import asyncio
+import contextlib
 import multiprocessing
 import re
 import sys
 import tempfile
 import time
+import uuid
+from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
 
 import numpy as np
@@ -26,7 +32,9 @@ import numpy as np
 from app.core.detection.inference import InferenceEngine, load_engine
 from app.core.features.event_store import InMemoryEventStore
 from app.core.ingestion.tailer import LogTailer
-from app.pipeline import Alert, Pipeline
+from app.pipeline import Alert, Pipeline, SaveBatch
+from app.storage.alert_store import AlertStore
+from app.storage.database import create_pool, migrate
 from ml.export import DEFAULT_MODELS
 from ml.traffic import generate
 
@@ -61,16 +69,27 @@ def _write(path: Path, lines: list[str], rate: int, seconds: float) -> None:
             time.sleep(0.002)
 
 
-async def backlog(path: Path, engine: InferenceEngine | None) -> float:
-    pipeline = Pipeline(LogTailer(path, from_start=True), InMemoryEventStore(),
-                        lambda alert: None, engine)
-    start = time.perf_counter()
-    stats = await pipeline.run(until_caught_up=True)
-    return stats.lines / (time.perf_counter() - start)
+@contextlib.asynccontextmanager
+async def saving(db: str | None) -> AsyncIterator[SaveBatch | None]:
+    if db is None:
+        yield None
+        return
+    async with create_pool(db) as pool:
+        await migrate(pool)
+        yield AlertStore(pool, uuid.uuid4().hex).save       # every run is a log of its own
+
+
+async def backlog(path: Path, engine: InferenceEngine | None, db: str | None = None) -> float:
+    async with saving(db) as save:
+        pipeline = Pipeline(LogTailer(path, from_start=True), InMemoryEventStore(),
+                            lambda alert: None, engine, save_batch=save)
+        start = time.perf_counter()
+        stats = await pipeline.run(until_caught_up=True)
+        return stats.lines / (time.perf_counter() - start)
 
 
 async def live(path: Path, engine: InferenceEngine | None, lines: list[str], rate: int,
-               seconds: float) -> np.ndarray:
+               seconds: float, db: str | None = None) -> np.ndarray:
     path.write_text("")
     delays: list[float] = []
 
@@ -78,16 +97,31 @@ async def live(path: Path, engine: InferenceEngine | None, lines: list[str], rat
         if (match := _WRITTEN.search(alert.entry.query_string)) is not None:
             delays.append((time.time_ns() - int(match[1])) / 1e6)
 
-    pipeline = Pipeline(LogTailer(path), InMemoryEventStore(), on_alert, engine)
-    task = asyncio.create_task(pipeline.run())
-    writer = multiprocessing.Process(target=_write, args=(path, lines, rate, seconds))
-    writer.start()
-    while writer.is_alive():
-        await asyncio.sleep(0.1)
-    await asyncio.sleep(1)
-    pipeline.stop()
-    await task
+    async with saving(db) as save:
+        pipeline = Pipeline(LogTailer(path), InMemoryEventStore(), on_alert, engine,
+                            save_batch=save)
+        task = asyncio.create_task(pipeline.run())
+        writer = multiprocessing.Process(target=_write, args=(path, lines, rate, seconds))
+        writer.start()
+        while writer.is_alive():
+            await asyncio.sleep(0.1)
+        await asyncio.sleep(1)
+        pipeline.stop()
+        await task
     return np.asarray(delays)
+
+
+@contextlib.contextmanager
+def _postgres(wanted: bool, folder: str) -> Iterator[str | None]:
+    if not wanted:
+        yield None
+        return
+    import pixeltable_pgserver  # a development dependency
+    server = pixeltable_pgserver.get_server(Path(folder) / "pg", cleanup_mode="delete")
+    try:
+        yield server.get_uri()
+    finally:
+        server.cleanup()
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -95,6 +129,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--models", type=Path, default=DEFAULT_MODELS)
     parser.add_argument("--seconds", type=float, default=8, help="per rate")
     parser.add_argument("--sessions", type=int, default=600, help="simulated visitors")
+    parser.add_argument("--postgres", action="store_true", help="also save to a database")
     parser.add_argument("--rates", type=int, nargs="+", default=RATES)
     args = parser.parse_args(argv)
 
@@ -104,23 +139,23 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     lines = [r.line for r in generate("test", args.sessions)]
 
-    with tempfile.TemporaryDirectory() as folder:
+    with tempfile.TemporaryDirectory() as folder, _postgres(args.postgres, folder) as db:
         path = Path(folder) / "access.log"
         path.write_text("".join(text + "\n" for text in lines), encoding="utf-8")
         print(f"Backlog of {len(lines):,} simulated requests:")
         for name, e in (("rules only", None), ("rules + models", engine)):
-            print(f"  {name:<16}{asyncio.run(backlog(path, e)):>8,.0f} requests/second")
+            print(f"  {name:<16}{asyncio.run(backlog(path, e, db)):>8,.0f} requests/second")
 
         print("\nFlood from one address, rules + models:")
         for n in FLOODS:
             path.write_text("".join(text + "\n" for text in _flood(n)), encoding="utf-8")
-            print(f"  {n:>6,} in a minute {asyncio.run(backlog(path, engine)):>8,.0f} "
+            print(f"  {n:>6,} in a minute {asyncio.run(backlog(path, engine, db)):>8,.0f} "
                   "requests/second")
 
         print("\nLive, rules + models, milliseconds from the write to the alert:")
         print(f"  {'requests/second':>15} {'alerts':>7} {'median':>8} {'99%':>8} {'worst':>8}")
         for rate in args.rates:
-            ms = asyncio.run(live(path, engine, lines, rate, args.seconds))
+            ms = asyncio.run(live(path, engine, lines, rate, args.seconds, db))
             if len(ms) == 0:
                 print(f"  {rate:>15,} {0:>7}")
                 continue
