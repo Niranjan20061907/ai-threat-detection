@@ -4,9 +4,9 @@
 
 <a href="https://github.com/Niranjan20061907/ai-threat-detection/actions/workflows/ci.yml"><img src="https://github.com/Niranjan20061907/ai-threat-detection/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
 <img src="https://img.shields.io/badge/python-3.12+-0D1219?style=flat-square&logo=python&logoColor=00FF9C&labelColor=080B10" alt="Python 3.12+" />
-<img src="https://img.shields.io/badge/tests-464_passing-0D1219?style=flat-square&logo=pytest&logoColor=00FF9C&labelColor=080B10" alt="464 tests passing" />
-<img src="https://img.shields.io/badge/state-Redis-0D1219?style=flat-square&logo=redis&logoColor=00D9FF&labelColor=080B10" alt="Redis" />
-<img src="https://img.shields.io/badge/status-step_14_done-0D1219?style=flat-square&labelColor=080B10" alt="Status: step 14 done" />
+<img src="https://img.shields.io/badge/tests-511_passing-0D1219?style=flat-square&logo=pytest&logoColor=00FF9C&labelColor=080B10" alt="511 tests passing" />
+<img src="https://img.shields.io/badge/database-PostgreSQL-0D1219?style=flat-square&logo=postgresql&logoColor=00D9FF&labelColor=080B10" alt="PostgreSQL" />
+<img src="https://img.shields.io/badge/status-step_15_done-0D1219?style=flat-square&labelColor=080B10" alt="Status: step 15 done" />
 
 [Build log](docs/README.md) · [Roadmap](docs/ROADMAP.md) · [Architecture](#architecture) · [Progress](#progress) · [Try it](#try-it) · [Design highlights](#design-highlights-so-far) · [Layout](#layout)
 
@@ -37,17 +37,13 @@ flowchart LR
     ENC --> ML["ML ensemble (ONNX)<br/>autoencoder + random forest<br/>+ isolation forest"]
     RULES --> FUSE["Score fusion<br/>LOW / MEDIUM / HIGH"]
     ML --> FUSE
-    FUSE --> DB[("PostgreSQL")]
-    FUSE --> PUB["Redis pub/sub"] --> WS["WebSocket"] --> UI["Dashboard"]
+    FUSE --> DB[("PostgreSQL<br/>alerts, incidents,<br/>log position, reviews")]
+    DB -- "LISTEN / NOTIFY" --> API["API<br/>FastAPI + WebSocket"] <--> UI["Dashboard<br/>review queue"]
 
     classDef done fill:#0B2A1F,stroke:#00FF9C,color:#E6EDF3
-    classDef wip fill:#0B2230,stroke:#00D9FF,color:#E6EDF3
-    classDef todo fill:#161B22,stroke:#3A4350,color:#8B949E
-    class LOG,PARSE,REQ,IPW,RULES,ENC,SIM done
-    class ML wip
-    class FUSE,DB,PUB,WS,UI todo
+    class LOG,PARSE,REQ,IPW,RULES,ENC,SIM,ML,FUSE,DB,API,UI done
 ```
-<sub>Green border: built · blue: trained and runnable, scores not yet combined into verdicts · grey: planned. Interactive map of the code: [GitDiagram](https://gitdiagram.com/Niranjan20061907/ai-threat-detection)</sub>
+<sub>Interactive map of the code: [GitDiagram](https://gitdiagram.com/Niranjan20061907/ai-threat-detection)</sub>
 
 ## Progress
 
@@ -68,7 +64,8 @@ flowchart LR
 | 12 | [Write-up](docs/12-method.md): shortcut learning in intrusion detection and how to test for it, over ten seeds | ✅ |
 | 13 | [Site calibration](docs/13-site-calibration.md): rate limits learned from the site's own traffic, models can't alert alone on a new site | ✅ |
 | 14 | [Live pipeline](docs/14-live-pipeline.md): log tailer that survives rotation and crashes, bounded queues, batched scoring, incidents | ✅ |
-| next | Postgres + FastAPI, live alerts, dashboard, Docker, retraining | |
+| 15 | [Database, API and dashboard](docs/15-api-and-dashboard.md): alerts and log position in one transaction, live updates, reviews, locked dependencies | ✅ |
+| next | Docker Compose with a real nginx, demo, then retraining from reviews | |
 
 Known shortcomings and the order they get fixed in: [docs/ROADMAP.md](docs/ROADMAP.md).
 
@@ -80,11 +77,19 @@ python3 -m venv .venv
 .venv/bin/pip install -e . --group dev
 
 .venv/bin/ruff check .                                           # lint (also run in CI)
-.venv/bin/pytest -v                                              # 464 tests
+.venv/bin/pytest -v                                              # 511 tests
 .venv/bin/python -m app scan ../data/sample-logs/sample-access.log
 .venv/bin/python -m app scan access.log --trusted-proxy 10.0.0.0/8     # behind a load balancer
 .venv/bin/python -m app watch /var/log/nginx/access.log --state watch.json --alerts alerts.jsonl    # live
 .venv/bin/python -m app features ../data/sample-logs/sample-access.log --line 15
+
+# with a Postgres: the detector and the dashboard
+export THREAT_DB_URL=postgresql://user@localhost/threats
+.venv/bin/python -m app user admin                               # asks for a password
+.venv/bin/python -m app watch /var/log/nginx/access.log          # stores alerts and its position
+.venv/bin/python -m app serve                                    # http://127.0.0.1:8000
+
+# training
 .venv/bin/python -m ml.build_dataset                             # ~35 s → data/generated/
 .venv/bin/python -m ml.train                                     # ~20 s → backend/models/
 .venv/bin/python -m ml.fusion                                    # fit the verdict, choose its inputs
@@ -160,8 +165,18 @@ Learned on the first half of that real log, measured on the second, per day:
 
 It isn't free: on simulated attacks, the profile lowers the fused verdict's recall from 99.96% to 94.2% and stealth detection from 99.8% to 70.7%, because models may no longer alert alone on a site they weren't trained on. Why I chose that: [docs/13-site-calibration.md](docs/13-site-calibration.md).
 
+## Dashboard (Step 15)
+
+![Incidents on the left, the selected one with its decoded requests on the right](docs/images/dashboard.jpg)
+
+<sub>Simulated traffic.</sub>
+
 ## Design highlights so far
 
+- **Nothing lost, nothing repeated.** With a database, alerts and the log position are saved in one transaction, so after a crash the detector continues exactly where the database is.
+- **The dashboard assumes its data is hostile.** It shows text written by attackers to someone who is logged in, so the page only ever creates text nodes, a test forbids `innerHTML`, and a strict content security policy backs that up.
+- **Reviews measure the rules.** Marking incidents as real or false counts, for each rule, how often it was right on real traffic.
+- **One service less.** Postgres `LISTEN`/`NOTIFY` replaces Redis pub/sub for live updates, and only announces an alert once it's stored.
 - **A crash repeats lines, it never skips them.** The live pipeline saves its position only after an alert is written. A test kills the real process in the middle of 6,000 attacks and checks that none is lost.
 - **Overload waits on disk.** Queues are bounded, so when scoring falls behind, the reader stops and the backlog stays in the log file. About 4,500 requests a second with models on a laptop; alerts come out within about 0.3 seconds of the line being written.
 - **An attacker can't hide behind their own flood as easily.** A flood from one IP slowed detection for everyone. Making the window maths 2.7 times faster, with bit-identical training data, reduced that; [what's left](docs/14-live-pipeline.md#limitations) is documented.
@@ -223,7 +238,11 @@ backend/
     core/detection/site_profile.py  what's learned from one site's traffic
     core/detection/incidents.py  group alerts into incidents
     pipeline.py                  the live pipeline: read, analyse, score, emit
-    __main__.py                  CLI: `scan`, `features` and `watch` commands
+    storage/                     Postgres: migrations, alerts, users, queries
+    web/server.py                the API: login, incidents, reviews
+    web/live.py                  live updates from Postgres to every browser
+    web/static/                  the dashboard: plain HTML, CSS and JavaScript
+    __main__.py                  CLI: scan, features, watch, serve, user, prune
   ml/
     payloads.py                  attack payloads, split train / test
     traffic.py                   session simulator -> labelled access logs
@@ -245,6 +264,7 @@ backend/
     calibrate.py                 learn a site profile, measure it on the rest
     live_benchmark.py            speed and alert delay of the live pipeline
   tests/
+  uv.lock                        exact version of every dependency
 .github/workflows/ci.yml         lint + tests on Python 3.12 and 3.14
 data/sample-logs/                hand-labelled sample traffic
 docs/                            build log: what was built in each step, and why

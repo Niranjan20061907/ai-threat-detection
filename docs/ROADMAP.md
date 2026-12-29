@@ -42,7 +42,7 @@ Grouped by what they put at risk, most serious first within each group.
 | C2 | No linter or type checker | ruff in CI | ✅ Step 9 |
 | C3 | No limit on input length: a 4 MB line costs 266 ms of regex time | cap line length and field length in the parser, count what's cut | ✅ Step 9 |
 | C4 | No licence, so nobody may legally reuse the code | add a licence file | ✅ Step 9 |
-| C5 | Dependencies are ranges, not pinned | a lockfile | Step 15 |
+| C5 | Dependencies are ranges, not pinned | a lockfile | ✅ [Step 15](15-api-and-dashboard.md) |
 | C6 | Model files aren't versioned | version in the manifest; keep the previous model for rollback | later |
 | C7 | Manifest checksums catch accidents, not tampering by someone who can rewrite the manifest | sign artefacts | later |
 
@@ -50,7 +50,7 @@ Grouped by what they put at risk, most serious first within each group.
 
 | # | Problem | Where |
 |---|---|---|
-| D1 | Nothing runs live: no tailer, pipeline, API or dashboard | tailer and pipeline ✅ [Step 14](14-live-pipeline.md); API and dashboard: Step 15 |
+| D1 | Nothing runs live: no tailer, pipeline, API or dashboard | tailer and pipeline ✅ [Step 14](14-live-pipeline.md); API and dashboard ✅ [Step 15](15-api-and-dashboard.md) |
 | D2 | Can't be tried in one command | Step 16 |
 | D3 | No demo a reviewer can watch | Step 16 |
 | D4 | A flood from one IP above about 900 requests a second delays everyone's alerts, because its history is recalculated for every request. Speed with a real Redis isn't measured | after Step 16: update window numbers step by step, measure with Redis |
@@ -76,16 +76,18 @@ Revised after Step 9. Every ML number so far comes from data my own simulator ge
 | **12 ✅** | **[Write-up of the method](12-method.md):** how shortcut learning inflates intrusion-detection scores and how the stealth probe and ablation test for it, repeated over ten seeds | A5 E4 |
 | **13 ✅** | **[Calibration to one site](13-site-calibration.md):** rate limits for pages and assets learned from an incident budget, automatic icons ignored, models can't alert alone; measured on the unseen half of the real log | E2 E3, E1 in part |
 | **14 ✅** | **[Live pipeline](14-live-pipeline.md):** log tailer that survives rotation, bounded queues, batched inference, using a site profile | D1 |
-| 15 | **API, database and dashboard** | D1 C5 |
+| **15 ✅** | **[Database, API and dashboard](15-api-and-dashboard.md):** alerts and position in one transaction, live updates, reviews, locked dependencies | D1 C5 |
 | 16 | **Docker Compose, traffic simulator against a real nginx, demo** | B2 D2 D3 |
 
 Neither outside dataset is perfect: CSIC 2010 is itself generated traffic and can't test the behaviour features, and real logs have no labels, so they measure false alarms but not detection. Together they cover what the simulator can't.
 
 ### Next: a running service
 
-Steps 14–16 (14 is done) turn the detector into a running service. They don't change whether the detection results are believable, so they waited for Step 11, and then for the calibration it showed was needed (E1–E3, Step 13).
+Steps 14–16 (14 and 15 are done) turn the detector into a running service. They don't change whether the detection results are believable, so they waited for Step 11, and then for the calibration it showed was needed (E1–E3, Step 13).
 
 After that: retraining from reviewed alerts, with the quality gate and rollback (C6).
+
+Smaller things left over from Step 15: browser tests for the dashboard, user roles, a review history, and running `prune` on a schedule.
 
 ## Rules for the work
 

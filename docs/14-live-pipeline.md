@@ -104,7 +104,7 @@ Most of that is the pipeline looking at the file four times a second.
 - **A big enough flood still causes delay.** One IP sending more than about 900 requests a second builds a backlog. Nothing is lost, but alerts come late. The fix is to update the window numbers step by step instead of recalculating them.
 - **Speed with Redis isn't measured.** The Redis store is only tested against a fake one. It fetches an IP's whole history on every request, so it will be slower, most of all in a flood.
 - **Without `--redis`, a restart forgets per-IP history.** Someone in the middle of a brute-force run starts from zero.
-- **Open incidents live in memory.** After a restart, a running attack is shown as a new incident. The database in Step 15 fixes that.
+- **Open incidents live in memory.** After a restart, a running attack is shown as a new incident. [Step 15](15-api-and-dashboard.md) fixes that with `--db`.
 - **One log, one process.** Several web servers would need a shared Redis, and one of these for each log.
 - **"Never skips" covers a killed process, not a power cut.** Files aren't forced to disk after every alert.
 - **The profile's anomaly thresholds still aren't used.** Only the rules and the forest feed the verdict; the other models' scores are written to the alerts file as information.
