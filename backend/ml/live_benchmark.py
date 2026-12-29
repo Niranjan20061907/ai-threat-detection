@@ -1,7 +1,7 @@
 """
 How fast is the live pipeline, and how soon does an alert come out?
 
-    python -m ml.live_benchmark [--models models] [--seconds 8] [--postgres]
+    python -m ml.live_benchmark [--models models] [--seconds 8] [--postgres] [--redis URL]
 
   * backlog: simulated traffic is already in the log; requests per second
     until it's worked off
@@ -13,6 +13,8 @@ How fast is the live pipeline, and how soon does an alert come out?
 
 With --postgres, alerts are also saved to a private Postgres that is started
 for this and deleted afterwards. The delay then ends once an alert is stored.
+With --redis, per-IP history is also kept there, as `watch --redis` does. Use an empty
+one: its keys aren't deleted (they expire within minutes).
 """
 
 import argparse
@@ -28,9 +30,15 @@ from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
 
 import numpy as np
+import redis.asyncio as aioredis
 
 from app.core.detection.inference import InferenceEngine, load_engine
-from app.core.features.event_store import InMemoryEventStore
+from app.core.features.event_store import (
+    EventStore,
+    InMemoryEventStore,
+    RedisEventStore,
+    RememberedEventStore,
+)
 from app.core.ingestion.tailer import LogTailer
 from app.pipeline import Alert, Pipeline, SaveBatch
 from app.storage.alert_store import AlertStore
@@ -79,9 +87,23 @@ async def saving(db: str | None) -> AsyncIterator[SaveBatch | None]:
         yield AlertStore(pool, uuid.uuid4().hex).save       # every run is a log of its own
 
 
-async def backlog(path: Path, engine: InferenceEngine | None, db: str | None = None) -> float:
-    async with saving(db) as save:
-        pipeline = Pipeline(LogTailer(path, from_start=True), InMemoryEventStore(),
+@contextlib.asynccontextmanager
+async def history(url: str | None) -> AsyncIterator[EventStore]:
+    if url is None:
+        yield InMemoryEventStore()
+        return
+    client = aioredis.from_url(url, decode_responses=True)
+    try:
+        yield RememberedEventStore(
+            RedisEventStore(client, key_prefix=f"benchmark:{uuid.uuid4().hex}:"))
+    finally:
+        await client.aclose()
+
+
+async def backlog(path: Path, engine: InferenceEngine | None, db: str | None = None,
+                  redis: str | None = None) -> float:
+    async with saving(db) as save, history(redis) as store:
+        pipeline = Pipeline(LogTailer(path, from_start=True), store,
                             lambda alert: None, engine, save_batch=save)
         start = time.perf_counter()
         stats = await pipeline.run(until_caught_up=True)
@@ -89,7 +111,7 @@ async def backlog(path: Path, engine: InferenceEngine | None, db: str | None = N
 
 
 async def live(path: Path, engine: InferenceEngine | None, lines: list[str], rate: int,
-               seconds: float, db: str | None = None) -> np.ndarray:
+               seconds: float, db: str | None = None, redis: str | None = None) -> np.ndarray:
     path.write_text("")
     delays: list[float] = []
 
@@ -97,9 +119,8 @@ async def live(path: Path, engine: InferenceEngine | None, lines: list[str], rat
         if (match := _WRITTEN.search(alert.entry.query_string)) is not None:
             delays.append((time.time_ns() - int(match[1])) / 1e6)
 
-    async with saving(db) as save:
-        pipeline = Pipeline(LogTailer(path), InMemoryEventStore(), on_alert, engine,
-                            save_batch=save)
+    async with saving(db) as save, history(redis) as store:
+        pipeline = Pipeline(LogTailer(path), store, on_alert, engine, save_batch=save)
         task = asyncio.create_task(pipeline.run())
         writer = multiprocessing.Process(target=_write, args=(path, lines, rate, seconds))
         writer.start()
@@ -130,6 +151,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--seconds", type=float, default=8, help="per rate")
     parser.add_argument("--sessions", type=int, default=600, help="simulated visitors")
     parser.add_argument("--postgres", action="store_true", help="also save to a database")
+    parser.add_argument("--redis", metavar="URL", help="keep per-IP history in this Redis")
     parser.add_argument("--rates", type=int, nargs="+", default=RATES)
     args = parser.parse_args(argv)
 
@@ -144,18 +166,19 @@ def main(argv: list[str] | None = None) -> int:
         path.write_text("".join(text + "\n" for text in lines), encoding="utf-8")
         print(f"Backlog of {len(lines):,} simulated requests:")
         for name, e in (("rules only", None), ("rules + models", engine)):
-            print(f"  {name:<16}{asyncio.run(backlog(path, e, db)):>8,.0f} requests/second")
+            speed = asyncio.run(backlog(path, e, db, args.redis))
+            print(f"  {name:<16}{speed:>8,.0f} requests/second")
 
         print("\nFlood from one address, rules + models:")
         for n in FLOODS:
             path.write_text("".join(text + "\n" for text in _flood(n)), encoding="utf-8")
-            print(f"  {n:>6,} in a minute {asyncio.run(backlog(path, engine, db)):>8,.0f} "
-                  "requests/second")
+            speed = asyncio.run(backlog(path, engine, db, args.redis))
+            print(f"  {n:>6,} in a minute {speed:>8,.0f} requests/second")
 
         print("\nLive, rules + models, milliseconds from the write to the alert:")
         print(f"  {'requests/second':>15} {'alerts':>7} {'median':>8} {'99%':>8} {'worst':>8}")
         for rate in args.rates:
-            ms = asyncio.run(live(path, engine, lines, rate, args.seconds, db))
+            ms = asyncio.run(live(path, engine, lines, rate, args.seconds, db, args.redis))
             if len(ms) == 0:
                 print(f"  {rate:>15,} {0:>7}")
                 continue

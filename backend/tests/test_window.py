@@ -17,7 +17,11 @@ import fakeredis
 import pytest
 
 from app.core.features.aggregator import WindowAggregator
-from app.core.features.event_store import InMemoryEventStore, RedisEventStore
+from app.core.features.event_store import (
+    InMemoryEventStore,
+    RedisEventStore,
+    RememberedEventStore,
+)
 from app.core.features.window import (
     MAX_EVENTS_PER_IP,
     NO_PREVIOUS_GAP_MS,
@@ -133,14 +137,17 @@ def test_event_hides_raw_path_and_user_agent():
 
 # ---- 2. the stores: one contract, two implementations -----------------------
 
-@pytest.fixture(params=["memory", "redis"])
+@pytest.fixture(params=["memory", "redis", "remembered"])
 def make_store(request):
     def factory(max_events=MAX_EVENTS_PER_IP):
         if request.param == "memory":
             return InMemoryEventStore(max_events=max_events)
         client = fakeredis.FakeAsyncRedis(server=fakeredis.FakeServer(),
                                           decode_responses=True)
-        return RedisEventStore(client, max_events=max_events)
+        redis = RedisEventStore(client, max_events=max_events)
+        if request.param == "remembered":
+            return RememberedEventStore(redis, max_events=max_events)
+        return redis
     return factory
 
 
@@ -238,3 +245,65 @@ async def test_first_request_from_an_ip_has_no_gap(labelled_lines):
     w = (await window_features_for_sample(labelled_lines))[1]
     assert w.req_count_10m == 1
     assert w.inter_request_mean_ms == NO_PREVIOUS_GAP_MS
+
+
+# ---- memory in front of Redis (Step 16) -----------------------------------------
+
+async def test_remembered_history_survives_a_restart():
+    client = fakeredis.FakeAsyncRedis(server=fakeredis.FakeServer(), decode_responses=True)
+    before = RememberedEventStore(RedisEventStore(client))
+    for i in range(5):
+        await before.record_and_fetch("1.1.1.1", ev(NOW - 10 + i))
+    after = RememberedEventStore(RedisEventStore(client))
+    history = await after.record_and_fetch("1.1.1.1", ev(NOW))
+    assert [e.ts for e in history] == [NOW - 10, NOW - 9, NOW - 8, NOW - 7, NOW - 6, NOW]
+
+
+async def test_a_known_ip_is_not_fetched_again(monkeypatch):
+    """Fetching thousands of events per request is what made a flood so expensive."""
+    client = fakeredis.FakeAsyncRedis(server=fakeredis.FakeServer(), decode_responses=True)
+    redis = RedisEventStore(client)
+    store = RememberedEventStore(redis)
+    await store.record_and_fetch("1.1.1.1", ev(NOW - 1))
+
+    async def fetched(*args):
+        raise AssertionError("fetched the history again")
+    monkeypatch.setattr(redis, "record_and_load", fetched)
+    monkeypatch.setattr(redis, "record_and_fetch", fetched)
+    assert len(await store.record_and_fetch("1.1.1.1", ev(NOW))) == 2
+    assert await client.zcard(redis.key_for("1.1.1.1")) == 2
+
+
+async def test_all_stores_agree_on_a_messy_sequence():
+    """Late events, idle gaps, more events than the cap."""
+    rng = random.Random(4)
+    client = fakeredis.FakeAsyncRedis(server=fakeredis.FakeServer(), decode_responses=True)
+    other = fakeredis.FakeAsyncRedis(server=fakeredis.FakeServer(), decode_responses=True)
+    stores = [InMemoryEventStore(30), RedisEventStore(client, 30),
+              RememberedEventStore(RedisEventStore(other, 30), 30)]
+    now = NOW
+    for _ in range(600):
+        now += rng.choice((0, 1, 1, 2, 5, 400, 1000) if rng.random() < 0.1 else (0, 1, 1, 2))
+        ip, event = rng.choice("abc"), ev(now - rng.choice((0, 0, 0, 3)))
+        a, b, c = [sorted((e.ts, e.request_id) for e in await s.record_and_fetch(ip, event))
+                   for s in stores]
+        assert a == b == c
+
+
+async def test_lines_read_again_after_a_crash_count_once():
+    """
+    The log position is saved after the alerts, so after a crash some lines
+    are read twice. nginx logs whole seconds, so many events share a time.
+    """
+    client = fakeredis.FakeAsyncRedis(server=fakeredis.FakeServer(), decode_responses=True)
+    events = [ev(NOW + i // 4) for i in range(20)]
+    before = RememberedEventStore(RedisEventStore(client))
+    calm = [len(await before.record_and_fetch("1.1.1.1", e)) for e in events]
+
+    after = RememberedEventStore(RedisEventStore(client))
+    again = [len(await after.record_and_fetch("1.1.1.1", e)) for e in events[9:]]
+    assert again[-1] == calm[-1] == 20
+    # Known events of the same second are already there, but never twice.
+    assert all(a <= b <= 4 * (1 + (9 + i) // 4)
+               for i, (a, b) in enumerate(zip(calm[9:], again, strict=True)))
+    assert len(await after.record_and_fetch("1.1.1.1", ev(NOW + 5))) == 21

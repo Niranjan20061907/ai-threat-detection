@@ -39,7 +39,12 @@ from app.core.detection.severity import Severity
 from app.core.detection.site_profile import SiteProfile
 from app.core.features.aggregator import WindowAggregator
 from app.core.features.encoder import ENCODED_FEATURE_NAMES, SCHEMA_FINGERPRINT, encode
-from app.core.features.event_store import EventStore, InMemoryEventStore, RedisEventStore
+from app.core.features.event_store import (
+    EventStore,
+    InMemoryEventStore,
+    RedisEventStore,
+    RememberedEventStore,
+)
 from app.core.features.extractor import FEATURE_NAMES, extract_request_features
 from app.core.features.window import WINDOW_FEATURE_NAMES
 from app.core.ingestion.client_ip import NO_TRUSTED_PROXIES, TrustedProxies, resolve_client
@@ -289,7 +294,7 @@ async def _watch(args: argparse.Namespace, trusted: TrustedProxies,
     # Give up on Redis quickly: rules without history beat waiting.
     client = (aioredis.from_url(args.redis, decode_responses=True, socket_timeout=1,
                                 socket_connect_timeout=1) if args.redis else None)
-    store = RedisEventStore(client) if client else InMemoryEventStore()
+    store = RememberedEventStore(RedisEventStore(client)) if client else InMemoryEventStore()
     alerts = _open_alerts(args.alerts) if args.alerts else None
 
     def on_alert(alert: Alert) -> None:
