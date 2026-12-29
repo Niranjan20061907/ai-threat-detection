@@ -41,6 +41,15 @@ ml = [
     "skl2onnx>=1.18",      # scikit-learn -> ONNX
 ]
 
+[tool.uv.sources]
+# On Linux the default PyTorch wheel bundles CUDA (~2.5 GB). Nothing here needs a GPU.
+torch = {index = "pytorch-cpu", marker = "sys_platform == 'linux'"}
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true          # used for torch only, everything else comes from PyPI
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 # Lets tests do `from app.x import y` without installing the package.
