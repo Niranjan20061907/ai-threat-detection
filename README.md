@@ -4,9 +4,9 @@
 
 <a href="https://github.com/Niranjan20061907/ai-threat-detection/actions/workflows/ci.yml"><img src="https://github.com/Niranjan20061907/ai-threat-detection/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
 <img src="https://img.shields.io/badge/python-3.12+-0D1219?style=flat-square&logo=python&logoColor=00FF9C&labelColor=080B10" alt="Python 3.12+" />
-<img src="https://img.shields.io/badge/tests-511_passing-0D1219?style=flat-square&logo=pytest&logoColor=00FF9C&labelColor=080B10" alt="511 tests passing" />
+<img src="https://img.shields.io/badge/tests-546_passing-0D1219?style=flat-square&logo=pytest&logoColor=00FF9C&labelColor=080B10" alt="546 tests passing" />
 <img src="https://img.shields.io/badge/database-PostgreSQL-0D1219?style=flat-square&logo=postgresql&logoColor=00D9FF&labelColor=080B10" alt="PostgreSQL" />
-<img src="https://img.shields.io/badge/status-step_15_done-0D1219?style=flat-square&labelColor=080B10" alt="Status: step 15 done" />
+<img src="https://img.shields.io/badge/status-step_16_done-0D1219?style=flat-square&labelColor=080B10" alt="Status: step 16 done" />
 
 [Build log](docs/README.md) · [Roadmap](docs/ROADMAP.md) · [Architecture](#architecture) · [Progress](#progress) · [Try it](#try-it) · [Design highlights](#design-highlights-so-far) · [Layout](#layout)
 
@@ -18,7 +18,7 @@ A real-time threat detection engine that reads nginx access logs and decides, re
 
 I'm building it **step by step** to learn how ML-based intrusion detection works end to end: log parsing, feature engineering, anomaly detection, async pipelines and real-time alerting.
 
-> **Status:** steps 0–14 are built and tested: parser, rule engine, per-request features, per-IP behaviour, the encoder that turns them into the model's 61-number input, a ~155,000-row labelled dataset built by replaying simulated traffic through that same pipeline, three trained models (random forest, isolation forest, autoencoder), and an ONNX inference engine that runs them without PyTorch and falls back to rules-only mode if they can't be used, plus hardening: capped input sizes, CI, the real client IP behind trusted proxies, and more simulated attack types, and score fusion into one verdict per request, then an evaluation on data my simulator didn't generate, which shows the simulated numbers don't hold (see below), a [write-up of the method](docs/12-method.md), and [calibration to one site](docs/13-site-calibration.md), which that evaluation showed was needed, and a [live pipeline](docs/14-live-pipeline.md) that follows a log as it's written. Next: the API, database and dashboard (see the [roadmap](docs/ROADMAP.md)).
+> **Status:** it runs end to end. nginx's log goes in; attacks come out as incidents on a dashboard, live, where a person marks them as real or false. Rules find the attacks and three trained models add to the verdict. On traffic from my own simulator the numbers are nearly perfect. **On data I didn't generate they don't hold** ([Step 11](docs/11-outside-data.md)), so on a new site the models may raise an alert but never create one. Next: learning from the reviews (see the [roadmap](docs/ROADMAP.md)).
 >
 > **How and why each step was built:** see the [build log](docs/README.md), one page per step.
 
@@ -28,7 +28,7 @@ I'm building it **step by step** to learn how ML-based intrusion detection works
 flowchart LR
     LOG["nginx access.log"] --> PARSE["Parser"]
     PARSE --> REQ["Per-request features<br/>29 per request"]
-    PARSE --> IPW["Per-IP behaviour<br/>Redis sliding windows"]
+    PARSE --> IPW["Per-IP behaviour<br/>sliding windows, kept in Redis"]
     REQ --> RULES["Rule engine<br/>signatures + behaviour"]
     IPW --> RULES
     REQ --> ENC["Encoder<br/>61-number vector<br/>+ schema fingerprint"]
@@ -65,11 +65,24 @@ flowchart LR
 | 13 | [Site calibration](docs/13-site-calibration.md): rate limits learned from the site's own traffic, models can't alert alone on a new site | ✅ |
 | 14 | [Live pipeline](docs/14-live-pipeline.md): log tailer that survives rotation and crashes, bounded queues, batched scoring, incidents | ✅ |
 | 15 | [Database, API and dashboard](docs/15-api-and-dashboard.md): alerts and log position in one transaction, live updates, reviews, locked dependencies | ✅ |
-| next | Docker Compose with a real nginx, demo, then retraining from reviews | |
+| 16 | [The whole system in one command](docs/16-docker-and-demo.md): Docker Compose with a real nginx, simulated attackers, tests on the running containers and in a browser | ✅ |
+| next | Retraining from reviews, attacks spread over many addresses | |
 
 Known shortcomings and the order they get fixed in: [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## Try it
+
+With [Docker](https://docs.docker.com/get-started/get-docker/), everything at once: a demo shop behind nginx, the detector, Postgres, Redis and the dashboard. The first build trains the models and takes a few minutes.
+
+```bash
+docker compose up -d --build --wait
+docker compose run --rm dashboard user admin     # choose a password
+docker compose --profile demo up -d              # simulated visitors and attackers
+```
+
+Then open the [dashboard](http://localhost:8000), or attack the [shop](http://localhost:8080) yourself. `docker compose --profile demo down -v` removes it all again.
+
+Without Docker, the detector and the training code:
 
 ```bash
 cd backend
@@ -165,14 +178,17 @@ Learned on the first half of that real log, measured on the second, per day:
 
 It isn't free: on simulated attacks, the profile lowers the fused verdict's recall from 99.96% to 94.2% and stealth detection from 99.8% to 70.7%, because models may no longer alert alone on a site they weren't trained on. Why I chose that: [docs/13-site-calibration.md](docs/13-site-calibration.md).
 
-## Dashboard (Step 15)
+## Dashboard
 
-![Incidents on the left, the selected one with its decoded requests on the right](docs/images/dashboard.jpg)
+![Incidents arriving and being reviewed while simulated attackers visit the demo shop](docs/images/demo.gif)
 
 <sub>Simulated traffic.</sub>
 
 ## Design highlights so far
 
+- **Tested by killing it.** In CI, the running detector is killed in the middle of 2,731 requests and nginx rotates its log. The database then holds exactly the 964 alerts that one undisturbed pass over the log finds.
+- **Measuring Redis changed the design.** Fetching an IP's history for every request limited a flood from one address to 29 requests a second. The detector now reads from memory and keeps Redis as the copy that survives a restart: 360 on the same machine.
+- **One IPv6 user counts as one client.** Limits and incidents use the /64 network, so changing address for every request no longer avoids them.
 - **Nothing lost, nothing repeated.** With a database, alerts and the log position are saved in one transaction, so after a crash the detector continues exactly where the database is.
 - **The dashboard assumes its data is hostile.** It shows text written by attackers to someone who is logged in, so the page only ever creates text nodes, a test forbids `innerHTML`, and a strict content security policy backs that up.
 - **Reviews measure the rules.** Marking incidents as real or false counts, for each rule, how often it was right on real traffic.
@@ -206,7 +222,7 @@ It isn't free: on simulated attacks, the profile lowers the fused verdict's reca
 - **Features are a typed, frozen dataclass**, not a loose dict. A typo in a feature name is an error, and the field order defines the model's input order.
 - **Decode depth as a feature.** How many layers of URL encoding a request uses (`%252e` = 2) is a strong evasion signal; normal traffic is almost always 0.
 - **Behaviour in Redis sorted sets.** One sorted set per IP (score = timestamp) makes every sliding window a single range query; five commands run in one atomic round trip, keys expire when an IP goes quiet, and history per IP is capped so a flood can't exhaust memory.
-- **Storage behind an interface.** The same contract tests run against an in-memory store and Redis, so the CLI needs no server and the service can share state across workers.
+- **Storage behind an interface.** The same contract tests run against every store, so the CLI needs no server and the service survives a restart with its history.
 - **Minimum sample sizes for ratios.** One 404 is a 100% error rate; behaviour rules only judge a ratio after enough requests.
 - **The encoder is a contract.** Models read positions, not names, so every feature is either encoded or excluded with a written reason (a test enforces it), and a SHA-256 fingerprint of the layout will stop a model from running on a vector it wasn't trained on.
 - **Encodings that don't lie to the model.** Categories are one-hot with an `other` bucket (GET=1, POST=2 would invent an order), file extensions are grouped by risk, hour and weekday are sin/cos so 23:00 sits next to 00:00, and attacker-controlled sizes and counts are log-scaled. Learned scaling waits for training so test data can't leak into it.
@@ -228,7 +244,7 @@ backend/
     core/features/stats.py       Shannon entropy
     core/features/window.py      per-IP sliding-window features
     core/features/path_class.py  page, asset or automatic icon request
-    core/features/event_store.py in-memory and Redis history stores
+    core/features/event_store.py history stores: memory, Redis, both
     core/features/aggregator.py  ties store + window maths together
     core/features/encoder.py     features -> 61-number model input
     core/detection/rules.py      signature + behaviour rules
@@ -262,10 +278,15 @@ backend/
     transfer.py                  what breaks the transfer to CSIC, 10 seeds
     reallogs.py                  alert volume on a real access log
     calibrate.py                 learn a site profile, measure it on the rest
+    replay.py                    send simulated visitors to a real web server
     live_benchmark.py            speed and alert delay of the live pipeline
   tests/
   uv.lock                        exact version of every dependency
-.github/workflows/ci.yml         lint + tests on Python 3.12 and 3.14
+  Dockerfile                     trains the models, then a small image without the training code
+compose.yml                      nginx, detector, dashboard, Postgres, Redis, demo traffic
+deploy/                          nginx configuration and the demo shop's page
+e2e/                             tests on the running containers and in a browser
+.github/workflows/ci.yml         lint + tests on Python 3.12 and 3.14, and the whole stack
 data/sample-logs/                hand-labelled sample traffic
 docs/                            build log: what was built in each step, and why
 ```

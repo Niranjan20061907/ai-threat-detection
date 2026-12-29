@@ -97,7 +97,7 @@ The dashboard's behaviour was checked by hand in a browser: a script-injection r
 
 ## Limitations
 
-- **No automated browser tests.** The API is tested, but the JavaScript is only checked by hand and by the file rules above.
+- **No automated browser tests.** The API is tested, but the JavaScript is only checked by hand and by the file rules above. [Step 16](16-docker-and-demo.md) adds them.
 - **No HTTPS of its own.** To reach it from another machine it needs a reverse proxy with TLS in front, and then the login limit has to see the real client address, or everyone shares one limit.
 - **Every user can do everything.** There are no roles, and only the latest review of an incident is kept, not its history.
 - **Reviews don't change anything yet.** They're counted per rule. Retraining from them is a later step.

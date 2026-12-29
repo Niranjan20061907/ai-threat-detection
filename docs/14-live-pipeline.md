@@ -102,7 +102,7 @@ Most of that is the pipeline looking at the file four times a second.
 ## Limitations
 
 - **A big enough flood still causes delay.** One IP sending more than about 900 requests a second builds a backlog. Nothing is lost, but alerts come late. The fix is to update the window numbers step by step instead of recalculating them.
-- **Speed with Redis isn't measured.** The Redis store is only tested against a fake one. It fetches an IP's whole history on every request, so it will be slower, most of all in a flood.
+- **Speed with Redis isn't measured.** The Redis store is only tested against a fake one. It fetches an IP's whole history on every request, so it will be slower, most of all in a flood. [Step 16](16-docker-and-demo.md) measures and fixes that.
 - **Without `--redis`, a restart forgets per-IP history.** Someone in the middle of a brute-force run starts from zero.
 - **Open incidents live in memory.** After a restart, a running attack is shown as a new incident. [Step 15](15-api-and-dashboard.md) fixes that with `--db`.
 - **One log, one process.** Several web servers would need a shared Redis, and one of these for each log.
