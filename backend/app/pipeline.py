@@ -14,6 +14,8 @@ need that). The rules that keep it safe to leave running:
   * The position is saved only AFTER a line's alert was written. A crash
     repeats a few lines, it never skips one. Repeated lines keep their id, so
     alerts can be recognised as duplicates, and Redis doesn't count them twice.
+    With a database, alerts and position are saved in one transaction and
+    nothing repeats at all.
   * One bad line, a broken model or an unreachable Redis lowers the quality
     of a verdict (counted in Stats); it doesn't stop detection. Failing to
     WRITE alerts does stop it: carrying on would lose them silently.
@@ -24,7 +26,7 @@ import contextlib
 import math
 import time
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass, field
 
 from redis.exceptions import RedisError
@@ -50,6 +52,7 @@ class PipelineConfig:
     max_wait: float = 0.05        # seconds a request may wait for its batch to fill
     poll_interval: float = 0.25   # seconds between looks at a quiet log
     save_interval: float = 1.0    # seconds between saved positions
+    heartbeat: float = 5.0        # seconds between signs of life when nothing happens
     # The forest was trained on a simulated site. On a real one it may raise
     # a request some rule flagged, but not alert by itself (Step 13).
     models_alert_alone: bool = False
@@ -68,6 +71,12 @@ class Stats:
     last_error: str = ""
     # Seconds from reading a line to having judged it, for the latest requests.
     latencies: deque[float] = field(default_factory=lambda: deque(maxlen=100_000))
+
+    def to_dict(self) -> dict:
+        """What the dashboard shows about the detector's health."""
+        return {"lines": self.lines, "malformed": self.malformed, "failed": self.failed,
+                "alerts": self.alerts, "without_history": self.without_history,
+                "without_models": self.without_models}
 
     def latency(self, share: float) -> float:
         """e.g. latency(0.99): 99% of requests were judged within this many seconds."""
@@ -115,6 +124,8 @@ class Alert:
 
 _END = None     # goes through the queues after the last line
 _Queue = asyncio.Queue[_Work | None]
+# Stores a batch of alerts and the position after them, together (AlertStore.save).
+SaveBatch = Callable[[list[Alert], Position | None, dict], Awaitable[None]]
 
 
 class Pipeline:
@@ -124,7 +135,9 @@ class Pipeline:
                  profile: SiteProfile | None = None,
                  trusted: TrustedProxies = NO_TRUSTED_PROXIES,
                  save_position: Callable[[Position], None] | None = None,
-                 config: PipelineConfig = PipelineConfig()) -> None:
+                 config: PipelineConfig = PipelineConfig(),
+                 save_batch: SaveBatch | None = None,
+                 open_incidents: Iterable[Incident] = ()) -> None:
         self._tailer = tailer
         self._aggregator = WindowAggregator(store, profile.asset_prefixes if profile else ())
         self._rules = RuleEngine(profile=profile)
@@ -132,20 +145,25 @@ class Pipeline:
         self._trusted = trusted
         self._on_alert = on_alert
         self._save_position = save_position
+        self._save_batch = save_batch
         self._config = config
         self._stopping = asyncio.Event()
         self.incidents = IncidentTracker()
+        self.incidents.restore(open_incidents)
         self.stats = Stats()
 
     def stop(self) -> None:
         """Finish the lines already read, save the position, then return from run()."""
         self._stopping.set()
 
+    @property
+    def stopping(self) -> bool:
+        return self._stopping.is_set()
+
     async def run(self, until_caught_up: bool = False) -> Stats:
         size = self._config.queue_size
         parsed, judged, done = _Queue(size), _Queue(size), _Queue(size)
-        if self._save_position and (start := self._tailer.position()):
-            self._save_position(start)
+        await self._save([], self._tailer.position())
         async with asyncio.TaskGroup() as tasks:    # one stage fails -> all stop
             tasks.create_task(self._read(parsed, until_caught_up))
             tasks.create_task(self._analyse(parsed, judged))
@@ -268,26 +286,47 @@ class Pipeline:
     # ---- stage 4 ---------------------------------------------------------------
 
     async def _emit(self, inbox: _Queue) -> None:
-        unsaved: LogLine | None = None
+        position = self._tailer.position()
         saved_at = time.perf_counter()
-        while (work := await inbox.get()) is not _END:
-            self.stats.latencies.append(time.perf_counter() - work.read_at)
-            if work.entry is not None and work.severity != Severity.LOW:
-                self._alert(work)
-            unsaved = work.line
-            if (self._save_position
-                    and time.perf_counter() - saved_at >= self._config.save_interval):
-                self._save_position(unsaved.position())
-                unsaved, saved_at = None, time.perf_counter()
-        if self._save_position and unsaved is not None:
-            self._save_position(unsaved.position())
+        last = False
+        while not last:
+            batch: list[_Work] = []
+            try:                                # an idle log still gives a sign of life
+                async with asyncio.timeout(self._config.heartbeat):
+                    work = await inbox.get()
+                while work is not _END:         # take along what's already waiting
+                    batch.append(work)
+                    if inbox.empty() or len(batch) >= self._config.batch_size:
+                        break
+                    work = inbox.get_nowait()
+                last = work is _END
+            except TimeoutError:
+                pass
+            now = time.perf_counter()
+            self.stats.latencies.extend(now - w.read_at for w in batch)
+            alerts = [self._alert(w) for w in batch
+                      if w.entry is not None and w.severity != Severity.LOW]
+            if batch:
+                position = batch[-1].line.position()
+            if alerts or last or not batch or now - saved_at >= self._config.save_interval:
+                await self._save(alerts, position)
+                saved_at = now
 
-    def _alert(self, work: _Work) -> None:
+    async def _save(self, alerts: list[Alert], position: Position | None) -> None:
+        """Alerts first, position last: see the top of this file."""
+        if self._save_batch is not None:
+            await self._save_batch(alerts, position, self.stats.to_dict())
+        for alert in alerts:
+            self._on_alert(alert)
+        if self._save_position is not None and position is not None:
+            self._save_position(position)
+
+    def _alert(self, work: _Work) -> Alert:
         entry, result = work.entry, work.rules
         assert entry is not None and result is not None
         rules = tuple(m.rule for m in result.matches)
         incident, news = self.incidents.add(entry.ip, entry.timestamp.timestamp(),
                                             work.line.id, work.severity, rules)
         self.stats.alerts += 1
-        self._on_alert(Alert(work.line.id, entry, work.score, work.severity, rules,
-                             work.model_scores, incident, news))
+        return Alert(work.line.id, entry, work.score, work.severity, rules,
+                     work.model_scores, incident, news)

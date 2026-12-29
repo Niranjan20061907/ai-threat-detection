@@ -32,6 +32,7 @@ from app.pipeline import Pipeline, PipelineConfig
 
 BACKEND = Path(__file__).resolve().parents[1]
 FAST = PipelineConfig(poll_interval=0.01, max_wait=0.01, save_interval=0)
+ONE_BY_ONE = PipelineConfig(batch_size=1, poll_interval=0.01, save_interval=0)
 
 
 def line(ip="198.51.100.7", second=0, uri="/", status=200, method="GET"):
@@ -180,7 +181,7 @@ async def test_failing_to_write_alerts_stops_and_does_not_save_the_position(log)
         raise OSError("disk full")
 
     pipeline = Pipeline(LogTailer(log, from_start=True), InMemoryEventStore(), full_disk,
-                        save_position=saved.append, config=FAST)
+                        save_position=saved.append, config=ONE_BY_ONE)
     with pytest.raises(ExceptionGroup):
         await asyncio.wait_for(pipeline.run(until_caught_up=True), 5)
     assert max(p.offset for p in saved) == len(line())       # not past the lost alert
@@ -217,7 +218,8 @@ async def test_crash_and_restart_loses_nothing_and_counts_nothing_twice(log):
     log.write_text("".join(failures))
     store = RedisEventStore(fakeredis.FakeAsyncRedis(decode_responses=True))
     saved, before, after = [], [], []
-    await build(log, before, store=store, save_position=saved.append).run(until_caught_up=True)
+    await build(log, before, store=store, save_position=saved.append,
+                config=ONE_BY_ONE).run(until_caught_up=True)
 
     # The position saved last is lost; only the one after line 1 is on disk.
     after_line_1 = next(p for p in saved if p.offset == len(failures[0]))

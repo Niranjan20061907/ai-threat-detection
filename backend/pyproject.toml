@@ -6,6 +6,10 @@ requires-python = ">=3.12"
 # Runtime dependencies for the live service.
 dependencies = [
     "redis>=5.2",          # per-IP sliding windows (Step 4)
+    "psycopg[binary,pool]>=3.2",  # Postgres: alerts, incidents, reviews (Step 15)
+    "fastapi>=0.115",      # the API
+    "uvicorn>=0.32",       # ... and its server
+    "websockets>=14",      # live updates, used by uvicorn
 ]
 
 [dependency-groups]
@@ -15,6 +19,8 @@ dev = [
     "pytest-asyncio>=0.25",  # run `async def` tests
     "fakeredis>=2.26",       # in-memory Redis for tests, no server needed
     "ruff>=0.8",             # linter, run in CI
+    "httpx>=0.27",           # FastAPI's test client
+    "pixeltable-pgserver>=0.5",  # a real Postgres for tests, no installation needed
     {include-group = "ml"},  # tests also cover the training code
 ]
 # What the live service needs to run trained models: a small CPU runtime,
@@ -59,3 +65,7 @@ build-backend = "setuptools.build_meta"
 [tool.setuptools.packages.find]
 # Say explicitly which folders are code, so tests/ etc. are never packaged.
 include = ["app*", "ml*"]
+
+[tool.setuptools.package-data]
+"app.storage" = ["migrations/*.sql"]
+"app.web" = ["static/*"]

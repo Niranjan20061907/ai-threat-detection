@@ -3,7 +3,14 @@ Command-line entry point:
     python -m app scan <logfile> [--all] [--redis URL] [--site-profile FILE]
     python -m app features <logfile> [--line N] [--models DIR]
     python -m app watch <logfile> [--models DIR] [--site-profile FILE]
-                        [--state FILE] [--alerts FILE] [--redis URL]
+                        [--db URL | --state FILE] [--alerts FILE] [--redis URL]
+    python -m app serve [--db URL] [--host 127.0.0.1] [--port 8000]
+    python -m app user <name> [--db URL]        create a user or change the password
+    python -m app prune --days N [--db URL]     delete old incidents
+
+--db is a Postgres address: postgresql://user@host/name. Put one with a
+password in the environment variable THREAT_DB_URL instead, because every
+user of the machine can see the arguments of a running command.
 
 `python -m app` runs this file because it's the package's __main__ module.
 
@@ -13,15 +20,19 @@ Per-IP history is kept in memory by default, so no setup is needed. Pass
 
 import argparse
 import asyncio
+import getpass
 import json
+import os
 import signal
 import sys
 from collections import Counter
 from pathlib import Path
 from typing import TextIO
 
+import psycopg
 import redis.asyncio as aioredis
 
+from app.core.detection.incidents import Incident
 from app.core.detection.inference import load_engine
 from app.core.detection.rules import RuleEngine
 from app.core.detection.severity import Severity
@@ -35,6 +46,9 @@ from app.core.ingestion.client_ip import NO_TRUSTED_PROXIES, TrustedProxies, res
 from app.core.ingestion.parsers import ParsedLogEntry, parse_line
 from app.core.ingestion.tailer import LogTailer, Position
 from app.pipeline import Alert, Pipeline, Stats
+from app.storage import queries, users
+from app.storage.alert_store import AlertStore, PatientStore
+from app.storage.database import create_pool, migrate
 
 _MAX_REQUEST_WIDTH = 70
 
@@ -202,8 +216,61 @@ def _print_summary(stats: Stats, incidents: int) -> None:
             print(f"warning: {count} {what} (last error: {stats.last_error})", file=sys.stderr)
 
 
+async def _watch_with_database(args: argparse.Namespace, trusted: TrustedProxies,
+                               profile: SiteProfile | None) -> int:
+    async with create_pool(args.db) as pool:
+        await migrate(pool)
+        return await _watch(args, trusted, profile, None,
+                            AlertStore(pool, str(args.logfile.resolve())))
+
+
+async def _set_user(url: str, name: str, password: str) -> None:
+    async with create_pool(url) as pool:
+        await migrate(pool)
+        await users.set_password(pool, name, password)
+
+
+async def _prune(url: str, days: int) -> int:
+    async with create_pool(url) as pool:
+        await migrate(pool)
+        return await queries.prune(pool, days)
+
+
+def _database_command(args: argparse.Namespace) -> int:
+    """serve, user and prune."""
+    if not args.db:
+        print("error: give --db or set THREAT_DB_URL", file=sys.stderr)
+        return 2
+    if args.command == "serve":
+        import uvicorn
+
+        from app.web.server import create_app
+        if args.host not in ("127.0.0.1", "localhost", "::1"):
+            print("warning: other machines can reach this. Put it behind HTTPS, or passwords "
+                  "and visitors' addresses travel unencrypted.", file=sys.stderr)
+        uvicorn.run(create_app(args.db), host=args.host, port=args.port, log_level="warning")
+    elif args.command == "user":
+        password = getpass.getpass(f"New password for {args.name}: ")
+        if password != getpass.getpass("Again: "):
+            print("error: the passwords differ", file=sys.stderr)
+            return 2
+        try:
+            asyncio.run(_set_user(args.db, args.name, password))
+        except ValueError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
+        print(f"{args.name} can log in")
+    else:
+        print(f"{asyncio.run(_prune(args.db, args.days))} incidents deleted")
+    return 0
+
+
 async def _watch(args: argparse.Namespace, trusted: TrustedProxies,
-                 profile: SiteProfile | None, position: Position | None) -> int:
+                 profile: SiteProfile | None, position: Position | None,
+                 database: AlertStore | None = None) -> int:
+    open_incidents: list[Incident] = []
+    if database is not None:
+        position, open_incidents = await database.load()
     engine = None
     if args.models is not None:
         engine, reason = load_engine(args.models)
@@ -230,8 +297,11 @@ async def _watch(args: argparse.Namespace, trusted: TrustedProxies,
             alerts.write(json.dumps(alert.to_dict()) + "\n")
         _print_alert(alert)
 
+    patient = PatientStore(database, lambda: pipeline.stopping) if database else None
     pipeline = Pipeline(tailer, store, on_alert, engine, profile, trusted,
-                        (lambda p: p.save(args.state)) if args.state else None)
+                        (lambda p: p.save(args.state)) if args.state else None,
+                        save_batch=patient.save if patient else None,
+                        open_incidents=open_incidents)
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGINT, signal.SIGTERM):
         loop.add_signal_handler(sig, pipeline.stop)
@@ -287,7 +357,29 @@ def main(argv: list[str] | None = None) -> int:
     watch_cmd.add_argument("--once", action="store_true",
                            help="stop at the end of the log instead of waiting for more")
 
+    with_db = argparse.ArgumentParser(add_help=False)
+    with_db.add_argument("--db", metavar="URL", default=os.environ.get("THREAT_DB_URL"),
+                         help="Postgres address (default: $THREAT_DB_URL)")
+    serve_cmd = sub.add_parser("serve", parents=[with_db], help="run the API and the dashboard")
+    serve_cmd.add_argument("--host", default="127.0.0.1")
+    serve_cmd.add_argument("--port", type=int, default=8000)
+    user_cmd = sub.add_parser("user", parents=[with_db],
+                              help="create a dashboard user or change the password")
+    user_cmd.add_argument("name")
+    prune_cmd = sub.add_parser("prune", parents=[with_db],
+                               help="delete incidents older than N days")
+    prune_cmd.add_argument("--days", type=int, required=True)
+    watch_cmd.add_argument("--db", metavar="URL", help="save alerts, incidents and the position "
+                           "in this Postgres database (default: $THREAT_DB_URL)",
+                           default=os.environ.get("THREAT_DB_URL"))
+
     args = parser.parse_args(argv)
+    if args.command in ("serve", "user", "prune"):
+        try:
+            return _database_command(args)
+        except psycopg.Error as exc:
+            print(f"error: database: {exc}", file=sys.stderr)
+            return 1
     if not args.logfile.is_file():
         print(f"error: {args.logfile} is not a file", file=sys.stderr)
         return 2
@@ -306,6 +398,16 @@ def main(argv: list[str] | None = None) -> int:
             print(f"error: --site-profile: {exc}", file=sys.stderr)
             return 2
     if args.command == "watch":
+        if args.db and args.state:
+            print("error: --state isn't needed with a database: it keeps the position itself",
+                  file=sys.stderr)
+            return 2
+        if args.db:
+            try:
+                return asyncio.run(_watch_with_database(args, trusted, profile))
+            except psycopg.Error as exc:
+                print(f"error: database: {exc}", file=sys.stderr)
+                return 1
         try:
             position = Position.load(args.state) if args.state else None
         except ValueError as exc:

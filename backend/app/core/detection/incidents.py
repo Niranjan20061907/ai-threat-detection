@@ -5,6 +5,7 @@ A brute-force run is thousands of alerts and one thing to look at. The same
 definition gave the incident counts of Steps 11-13 (ml/reallogs.py).
 """
 
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 
 from app.core.detection.severity import Severity
@@ -29,6 +30,10 @@ class IncidentTracker:
         self._open: dict[str, Incident] = {}
         self._last_sweep = float("-inf")
         self.opened = 0
+
+    def restore(self, incidents: Iterable[Incident]) -> None:
+        """After a restart: an attack that is still going on stays one incident."""
+        self._open.update({i.ip: i for i in incidents})
 
     def add(self, ip: str, ts: float, alert_id: str, severity: Severity,
             rules: tuple[str, ...]) -> tuple[Incident, bool]:
