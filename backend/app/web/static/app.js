@@ -292,7 +292,7 @@ async function select(id) {
   if (matchMedia("(max-width: 860px)").matches) $("detail").scrollIntoView();
 }
 
-function request(alert) {
+function request(alert, network) {
   const raw = `${alert.path}${alert.query ? "?" + alert.query : ""}`;
   const plain = decoded(raw);
   const models = Object.entries(alert.models).map(([name, v]) => `${name.replace("_", " ")} ${v.toFixed(2)}`);
@@ -302,6 +302,7 @@ function request(alert) {
       el("p", { class: "label" }, "Decoded"), el("p", { class: "line" }, visible(plain))),
     el("p", { class: "meta" }, `${when(alert.time, exact)}, answered with ${alert.status}. ` +
       `${SEVERITY[alert.severity]}, score ${alert.score.toFixed(2)}: ${seriousFirst(alert.rules).map(ruleName).join(", ") || "no rule"}`),
+    alert.ip && alert.ip !== network ? el("p", { class: "meta" }, "From ", el("span", { class: "mono" }, visible(alert.ip))) : null,
     models.length ? el("p", { class: "meta" }, `Model scores: ${models.join(", ")}`) : null,
     el("p", { class: "meta" }, "User-Agent: ", el("span", { class: "mono" }, visible(alert.user_agent) || "none")),
     alert.referer ? el("p", { class: "meta" }, "Referer: ", el("span", { class: "mono" }, visible(alert.referer))) : null);
@@ -310,10 +311,10 @@ function request(alert) {
 function showIncident(i) {
   const note = el("input", { "aria-label": "Note", placeholder: "Note (optional)", maxlength: 2000, id: "note" });
   note.value = i.note;
-  const alerts = el("div", {}, ...i.alerts.map(request));
+  const alerts = el("div", {}, ...i.alerts.map((a) => request(a, i.ip)));
   const more = el("button", { onclick: guarded(async () => {
     const next = await api(`/incidents/${i.id}?offset=${alerts.childElementCount}`);
-    alerts.append(...next.alerts.map(request));
+    alerts.append(...next.alerts.map((a) => request(a, i.ip)));
     more.hidden = alerts.childElementCount >= next.alert_count || next.alerts.length === 0;
   }) }, "Show more requests");
   more.hidden = i.alerts.length >= i.alert_count;

@@ -99,8 +99,8 @@ class AlertStore:
                 [self._incident_row(key, groups[key]) for key in sorted(groups)])
             await cur.executemany(
                 """INSERT INTO alerts (id, incident_id, time, severity, score, rules, models,
-                                       method, path, query, status, referer, user_agent)
-                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""",
+                                       method, path, query, status, referer, user_agent, ip)
+                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""",
                 [_alert_row(a) for a in new.values()])
         # Delivered on commit, so nobody hears of an incident that was rolled back.
         await conn.execute("SELECT pg_notify(%s, id) FROM unnest(%s::text[]) AS id",
@@ -109,7 +109,7 @@ class AlertStore:
     def _incident_row(self, key: str, alerts: list["Alert"]) -> tuple:
         times = [a.entry.timestamp for a in alerts]
         order = list(Severity)
-        return (key, self._source, _text(alerts[0].entry.ip)[:_MAX_IP], min(times), max(times),
+        return (key, self._source, _text(alerts[0].incident.ip)[:_MAX_IP], min(times), max(times),
                 str(max((a.severity for a in alerts), key=order.index)), len(alerts),
                 sorted({r for a in alerts for r in a.rules}))
 
@@ -151,4 +151,4 @@ def _alert_row(a: "Alert") -> tuple:
             Jsonb({k: round(v, 6) for k, v in a.model_scores.items()}), e.method,
             _text(e.path), _text(e.query_string),
             e.status_code if 0 <= e.status_code <= 999 else 0,
-            _text(e.referer), _text(e.user_agent))
+            _text(e.referer), _text(e.user_agent), _text(e.ip)[:_MAX_IP])

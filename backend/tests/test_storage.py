@@ -195,3 +195,13 @@ def test_user_command(database_url, monkeypatch, capsys):
                  + ["long enough password"] * 2)
     monkeypatch.setattr("getpass.getpass", lambda prompt: next(typed))
     assert [main(["user", "ana", "--db", database_url]) for _ in range(3)] == [2, 2, 0]
+
+
+async def test_an_ipv6_incident_is_a_network_and_its_alerts_keep_the_address(pool):
+    alerts = make_alerts(("a", "2001:db8:1:2::1", 0, Severity.HIGH, ("XSS",)),
+                         ("b", "2001:db8:1:2::2", 1, Severity.HIGH, ("XSS",)))
+    await AlertStore(pool, "log").save(alerts, HERE, {})
+    [incident] = await rows(pool, "SELECT ip, alert_count FROM incidents")
+    assert incident == {"ip": "2001:db8:1:2::/64", "alert_count": 2}
+    assert [r["ip"] for r in await rows(pool, "SELECT ip FROM alerts ORDER BY id")] == [
+        "2001:db8:1:2::1", "2001:db8:1:2::2"]

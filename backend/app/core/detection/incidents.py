@@ -9,6 +9,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 
 from app.core.detection.severity import Severity
+from app.core.ingestion.client_ip import client_network
 
 INCIDENT_GAP_SECONDS = 30 * 60
 _RANK = {Severity.LOW: 0, Severity.MEDIUM: 1, Severity.HIGH: 2}
@@ -17,7 +18,7 @@ _RANK = {Severity.LOW: 0, Severity.MEDIUM: 1, Severity.HIGH: 2}
 @dataclass(slots=True)
 class Incident:
     id: str                 # the id of the alert that opened it
-    ip: str
+    ip: str                 # an IPv6 client is its /64 network
     last: float
     severity: Severity
     alerts: int = 0
@@ -41,6 +42,7 @@ class IncidentTracker:
         Returns (incident, news). `news` is True when a person should see
         this alert: a new incident, or an open one that became more severe.
         """
+        ip = client_network(ip)
         self._forget_closed(ts)
         incident = self._open.get(ip)
         news = False

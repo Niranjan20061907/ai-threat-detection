@@ -56,7 +56,7 @@ async def incident_alerts(pool: AsyncConnectionPool, incident_id: str,
                           offset: int = 0) -> list[dict]:
     """In time order: how the attack went."""
     return await _all(pool, """SELECT id, time, severity::text AS severity, score, rules, models,
-                                      method, path, query, status, referer, user_agent
+                                      method, path, query, status, referer, user_agent, ip
                                FROM alerts WHERE incident_id = %(id)s
                                ORDER BY time, id LIMIT %(limit)s OFFSET %(offset)s""",
                       {"id": incident_id, "limit": PAGE, "offset": offset})

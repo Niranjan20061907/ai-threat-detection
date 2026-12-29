@@ -75,4 +75,21 @@ def resolve_client(entry: ParsedLogEntry, trusted: TrustedProxies) -> ParsedLogE
     return entry if ip == entry.ip else dataclasses.replace(entry, ip=ip)
 
 
+def client_network(ip: str) -> str:
+    """
+    What counts as ONE client for limits and incidents. An IPv6 customer gets
+    a whole /64 (2^64 addresses) and can use a new one for every request, so
+    counting single addresses would never reach a limit. IPv4 stays as it is.
+    """
+    if ":" not in ip:
+        return ip
+    try:
+        address = ipaddress.IPv6Address(ip)
+    except ValueError:
+        return ip
+    if address.ipv4_mapped is not None:         # ::ffff:203.0.113.9 is an IPv4 client
+        return str(address.ipv4_mapped)
+    return str(ipaddress.IPv6Network((int(address) >> 64 << 64, 64)))
+
+
 NO_TRUSTED_PROXIES = TrustedProxies()  # the default: X-Forwarded-For is ignored

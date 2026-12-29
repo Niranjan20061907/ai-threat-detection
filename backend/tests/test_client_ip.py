@@ -14,7 +14,15 @@ text the client can also send. The rules:
 
 import pytest
 
-from app.core.ingestion.client_ip import TrustedProxies, client_ip, resolve_client
+from app.core.detection.rules import RuleEngine
+from app.core.features.aggregator import WindowAggregator
+from app.core.features.event_store import InMemoryEventStore
+from app.core.ingestion.client_ip import (
+    TrustedProxies,
+    client_ip,
+    client_network,
+    resolve_client,
+)
 from app.core.ingestion.parsers import parse_line
 
 PROXIES = TrustedProxies.parse(["10.0.0.0/8"])
@@ -68,3 +76,27 @@ def test_resolve_client_replaces_the_ip_and_keeps_the_evidence():
 def test_resolve_client_without_proxies_returns_the_same_entry():
     entry = parse_line(_main_line("10.0.0.5", "203.0.113.9"))
     assert resolve_client(entry, TrustedProxies.parse([])) is entry
+
+
+@pytest.mark.parametrize("ip, expected", [
+    ("203.0.113.9", "203.0.113.9"),
+    ("2001:db8:1:2::1", "2001:db8:1:2::/64"),
+    ("2001:DB8:1:2:ffff:1:2:3", "2001:db8:1:2::/64"),       # same customer, other address
+    ("2001:db8:1:3::1", "2001:db8:1:3::/64"),
+    ("::ffff:203.0.113.9", "203.0.113.9"),
+    ("not:an:ip", "not:an:ip"),
+    ("-", "-"),
+])
+def test_an_ipv6_client_is_its_network(ip, expected):
+    assert client_network(ip) == expected
+
+
+async def test_changing_the_ipv6_address_doesnt_reset_the_limits():
+    """Before this, brute force with a new address per request was never noticed."""
+    aggregator = WindowAggregator(InMemoryEventStore())
+    engine = RuleEngine()
+    for i in range(6):
+        entry = parse_line(f'2001:db8:1:2::{i + 1:x} - - [01/Dec/2026:10:00:{i:02d} +0000] '
+                           '"POST /login HTTP/1.1" 401 1 "-" "Mozilla/5.0"')
+        result = engine.score(entry, behaviour=await aggregator.observe(entry))
+    assert "BRUTE_FORCE" in [m.rule for m in result.matches]
