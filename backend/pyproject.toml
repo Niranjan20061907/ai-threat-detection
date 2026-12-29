@@ -23,6 +23,11 @@ dev = [
     "pixeltable-pgserver>=0.5",  # a real Postgres for tests, no installation needed
     {include-group = "ml"},  # tests also cover the training code
 ]
+# Tests of the running containers with a real browser (../e2e).
+e2e = [
+    "pytest>=8",
+    "playwright>=1.49",
+]
 # What the live service needs to run trained models: a small CPU runtime,
 # no PyTorch or scikit-learn. Optional: without it the service runs in
 # rules-only mode.
