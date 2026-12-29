@@ -63,6 +63,11 @@ def test_nothing_without_a_login(anonymous, path):
         pass
 
 
+def test_health_needs_no_login_and_says_nothing_else(anonymous):
+    response = anonymous.get("/api/health")
+    assert (response.status_code, response.json()) == (200, {"ok": True})
+
+
 def test_wrong_logins_are_refused_and_then_blocked(anonymous):
     for name, password in [("ana", "wrong"), ("nobody", PASSWORD), ("a\x00", "x")] + [
             ("ana", "wrong")] * 7:

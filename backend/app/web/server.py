@@ -129,6 +129,13 @@ def create_app(database_url: str) -> FastAPI:
     User = Annotated[str, Depends(current_user)]
     Offset = Annotated[int, Query(ge=0, le=100_000)]
 
+    @app.get("/api/health")
+    async def health() -> dict:
+        """For whoever restarts us. Needs no login and says nothing but yes."""
+        async with pool.connection() as conn:
+            await conn.execute("SELECT 1")
+        return {"ok": True}
+
     @app.post("/api/login")
     async def login(body: Login, request: Request, response: Response) -> dict:
         address = request.client.host if request.client else ""
